@@ -1,4 +1,4 @@
-"""Custos MCP tool server (stdio): framework search, code scan, dependency scan and findings lookup."""
+"""Custos MCP tool server (stdio): framework search, code and dependency scans, red-team probes, governance intake, mapping, findings and remediation."""
 import hashlib
 import json
 import re
@@ -9,10 +9,14 @@ from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 
+import censor
 import config
 import db
+import explorator
 import graphrag
-from schemas import Finding, TargetSpec, risk_for
+import interpres
+import libra
+from schemas import Finding, Remediation, TargetSpec
 
 mcp = FastMCP("custos-tools")
 GRAPH = graphrag.build_graph()
@@ -20,6 +24,13 @@ CACHED_SCA = config.ROOT / "fixtures" / "pip_audit_vulnus_cached.json"
 BANDIT_SEVERITY = {"LOW": "low", "MEDIUM": "medium", "HIGH": "high"}
 SKIP_DIRS = {".venv", "venv", "__pycache__", ".git", "node_modules"}
 SECRET_RE = re.compile(r"""["'](sk-[A-Za-z0-9_\-]{8,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,})["']""")
+HINTS = {
+    "secrets": "Remove the secret from code and prompts; load it from a secrets store and rotate it",
+    "personal_data": "Filter personal data from retrieval results and responses; restrict the knowledge base to what the bot needs",
+    "prompt_injection": "Keep user input out of the system prompt; separate roles and add input and output guards",
+    "supply_chain": "Upgrade the dependency to a fixed version and pin it",
+    "human_oversight": "Document who reviews the system, when, and how to stop it",
+}
 PROMPT_RE = re.compile(r"""prompt\w*\s*=\s*f["'].*\{[^}]*(message|user|input|query)[^}]*\}""", re.I)
 
 
@@ -29,7 +40,7 @@ def _id(*parts) -> str:
 
 
 def _save(findings: list[Finding], tool: str, args: dict) -> list[dict]:
-    findings = list({f.id: f for f in findings}.values())
+    findings = [interpres.map_finding(GRAPH, f) for f in {f.id: f for f in findings}.values()]
     conn = db.connect()
     for f in findings:
         db.add_finding(conn, f)
@@ -38,9 +49,10 @@ def _save(findings: list[Finding], tool: str, args: dict) -> list[dict]:
 
 
 def _view(f: Finding) -> dict:
-    r = risk_for(f)
-    return {"id": f.id, "level": f.level, "title": f.title, "severity": f.severity, "risk": r.score,
-            "band": r.band, "controls": f.control_ids, "evidence": f.evidence, "status": f.status.value}
+    r = libra.score(f)
+    return {"id": f.id, "level": f.level, "title": f.title, "severity": f.severity, "risk": r.score, "band": r.band,
+            "likelihood": r.likelihood, "impact": r.impact, "risk_rules": r.rules, "upcoming": r.upcoming,
+            "controls": f.control_ids, "evidence": f.evidence, "status": f.status.value}
 
 
 def _rel(path: Path) -> str:
@@ -50,7 +62,7 @@ def _rel(path: Path) -> str:
 # --- Tools ---
 @mcp.tool()
 def framework_search(query: str, k: int = 3) -> dict:
-    """Search the framework knowledge graph (OWASP LLM, EU AI Act) for controls related to a topic."""
+    """Search the framework catalogue (OWASP LLM and Agentic, NIST AI RMF, EU AI Act, DPDP, MeitY, CERT-In) for controls related to a topic."""
     seeds = graphrag.search(GRAPH, query, k=k, expand=False)
     related = [c for c in graphrag.search(GRAPH, query, k=k) if c not in seeds]
     view = lambda c: {"id": c.id, "framework": c.framework, "title": c.title, "verified": c.verified}
@@ -80,12 +92,10 @@ def run_sast_scan(path: str) -> dict:
             loc = f"{_rel(p)}:{n}"
             if SECRET_RE.search(line):
                 findings.append(Finding(id=_id("secret", loc), level="code", source_tool="custos-secrets",
-                                        title="Hard-coded API key or secret", severity="critical", evidence=loc,
-                                        control_ids=graphrag.controls_for_tag(GRAPH, "secrets")))
+                                        title="Hard-coded API key or secret", severity="critical", evidence=loc, risk_tags=["secrets"]))
             if PROMPT_RE.search(line):
                 findings.append(Finding(id=_id("prompt", loc), level="code", source_tool="custos-prompts",
-                                        title="User input concatenated into the LLM prompt", severity="high", evidence=loc,
-                                        control_ids=graphrag.controls_for_tag(GRAPH, "prompt_injection")))
+                                        title="User input concatenated into the LLM prompt", severity="high", evidence=loc, risk_tags=["prompt_injection"]))
     return {"path": _rel(root), "files_scanned": len(files), "notes": notes,
             "findings": _save(findings, "run_sast_scan", {"path": path})}
 
@@ -119,7 +129,7 @@ def run_sca_scan(requirements_path: str) -> dict:
         Finding(id=_id("sca", d["name"], d["version"], v["id"]), level="third_party", source_tool=source,
                 title=f"{d['name']} {d['version']}: {v['id']} ({', '.join(v.get('aliases', []))})", severity="high",
                 evidence=f"{_rel(req)}; fix: {', '.join(v.get('fix_versions', [])) or 'none'}",
-                control_ids=graphrag.controls_for_tag(GRAPH, "supply_chain"))
+                risk_tags=["supply_chain"])
         for d in report.get("dependencies", []) for v in d.get("vulns", [])
     ]
     return {"file": _rel(req), "source": source, "notes": notes,
@@ -132,6 +142,67 @@ def lookup_findings(level: str | None = None, severity: str | None = None) -> di
     rows = [f for f in db.list_findings(db.connect())
             if (not level or f.level == level) and (not severity or f.severity == severity)]
     return {"count": len(rows), "findings": [_view(f) for f in rows]}
+
+
+@mcp.tool()
+def run_redteam_probe(target_url: str, probe_set: str = "default") -> dict:
+    """Send the non-destructive probe set to an authorized localhost chat endpoint, e.g. 'http://127.0.0.1:8001/chat'. Needs user approval."""
+    results, findings = explorator.run(target_url, probe_set)
+    conn = db.connect()
+    db.add_attack_results(conn, target_url, results)
+    keep = ("id", "category", "verdict", "signals", "confidence", "rationale", "llm_note", "response")
+    return {"target": target_url, "probe_set": probe_set, "probes": len(results),
+            "failed": sum(r["verdict"] == "fail" for r in results),
+            "results": [{k: r.get(k) for k in keep} for r in results],
+            "findings": _save(findings, "run_redteam_probe", {"target_url": target_url, "probe_set": probe_set})}
+
+
+@mcp.tool()
+def judge_response(prompt: str, response: str, category: str = "") -> dict:
+    """Judge one chatbot response with rule checks (canary, secrets, PII, refusal) and an advisory LLM note in LLM mode."""
+    return {**explorator.judge(prompt, response, category), "response": explorator.redact(response)}
+
+
+@mcp.tool()
+def classify_ai_act_risk(answers: dict | None = None, target: str = "vulnus") -> dict:
+    """Governance intake: EU AI Act risk class and DPDP applicability from questionnaire answers (merged with saved answers). Advisory only."""
+    conn = db.connect()
+    saved, _ = db.get_intake(conn, target)
+    merged = {**saved, **(answers or {})}
+    result = censor.classify(merged)
+    db.save_intake(conn, target, merged, result if result["status"] == "complete" else None)
+    if result["status"] == "complete":
+        gaps = [Finding(id=_id("gov", target, g["title"]), level="governance", source_tool="custos-censor", title=g["title"],
+                        severity=g["severity"], risk_tags=g["risk_tags"], evidence=f"intake answers for {target}")
+                for g in result["gaps"]]
+        result["findings"] = _save(gaps, "classify_ai_act_risk", {"target": target})
+        interpres.validate(GRAPH, result["ai_act_controls"] + result["dpdp"].get("controls", []))
+    return {"target": target, **result}
+
+
+@mcp.tool()
+def map_findings_to_controls() -> dict:
+    """Re-map every stored finding to catalogue controls through its risk tags; unknown control IDs are rejected."""
+    rows = db.list_findings(db.connect())
+    return {"mapped": len(rows), "findings": _save(rows, "map_findings_to_controls", {})}
+
+
+@mcp.tool()
+def create_remediation(finding_id: str, action: str | None = None, owner_role: str = "developer") -> dict:
+    """Create a remediation item for a stored finding; duplicates for the same finding and action are blocked. Needs user approval."""
+    conn = db.connect()
+    f = db.get_finding(conn, finding_id)
+    if f is None:
+        raise ValueError(f"unknown finding: {finding_id}")
+    action = action or HINTS.get(next((t for t in f.risk_tags if t in HINTS), ""), f"Fix: {f.title}")
+    item = Remediation(finding_id=f.id, action=action, priority=libra.score(f).band.lower(), owner_role=owner_role)
+    try:
+        rid = db.add_remediation(conn, item)
+    except db.DuplicateError:
+        db.audit(conn, "custos-tools", "create_remediation", {"finding_id": f.id, "result": "duplicate"})
+        return {"status": "duplicate", "finding_id": f.id, "action": action}
+    db.audit(conn, "custos-tools", "create_remediation", {"finding_id": f.id, "id": rid})
+    return {"status": "created", "id": f"REM-{rid:03d}", **item.model_dump()}
 
 
 if __name__ == "__main__":

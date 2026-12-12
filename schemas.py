@@ -41,6 +41,12 @@ class Status(str, Enum):
     retest_required = "retest-required"
 
 
+class ControlMapping(BaseModel):
+    control_id: str
+    framework: str
+    rationale: str
+
+
 class Finding(BaseModel):
     id: str
     level: Level
@@ -48,7 +54,10 @@ class Finding(BaseModel):
     severity: Severity
     evidence: str
     source_tool: str
+    risk_tags: list[str] = []
+    confidence: float = Field(default=0.8, ge=0, le=1)
     control_ids: list[str] = []
+    mappings: list[ControlMapping] = []
     status: Status = Status.open
     created_at: datetime = Field(default_factory=datetime.now)
 
@@ -68,6 +77,8 @@ class RiskScore(BaseModel):
     finding_id: str
     likelihood: int = Field(ge=1, le=5)
     impact: int = Field(ge=1, le=5)
+    rules: list[str] = []
+    upcoming: list[str] = []
 
     @computed_field
     @property
@@ -78,14 +89,6 @@ class RiskScore(BaseModel):
     @property
     def band(self) -> str:
         return risk_band(self.score)
-
-
-SEVERITY_RISK = {"low": (2, 2), "medium": (3, 3), "high": (4, 4), "critical": (5, 5)}
-
-
-def risk_for(f: "Finding") -> RiskScore:
-    likelihood, impact = SEVERITY_RISK[f.severity]
-    return RiskScore(finding_id=f.id, likelihood=likelihood, impact=impact)
 
 
 # --- Remediation ---

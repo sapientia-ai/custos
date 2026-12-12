@@ -1,4 +1,4 @@
-"""Custos control desk: Streamlit chat with Praetor, tool-call visibility and a findings table."""
+"""Custos control desk: Streamlit chat with Praetor, approval gate, governance intake, findings and red-team transcripts."""
 import asyncio
 import json
 import uuid
@@ -7,9 +7,11 @@ import pandas as pd
 import streamlit as st
 
 import agent
+import censor
 import config
 import db
-from schemas import risk_for
+import libra
+import mcp_server
 
 st.set_page_config(page_title="Custos", page_icon="🛡️", layout="wide")
 
@@ -17,6 +19,7 @@ st.set_page_config(page_title="Custos", page_icon="🛡️", layout="wide")
 if "thread_id" not in st.session_state:
     st.session_state.thread_id = str(uuid.uuid4())
     st.session_state.messages = []
+    st.session_state.pending = None
 conn = db.connect()
 
 
@@ -26,6 +29,19 @@ def show_steps(steps):
             for s in steps:
                 st.markdown(f"**{s['tool']}** `{json.dumps(s['args'])}`")
                 st.code(s["result"][:1500], language="json")
+
+
+def handle(call):
+    try:
+        with st.spinner("Praetor is working..."):
+            result = asyncio.run(call)
+        st.session_state.messages.append({"role": "assistant", "content": result["reply"], "steps": result["steps"]})
+        st.session_state.pending = result.get("pending")
+    except Exception as e:
+        db.audit(conn, "praetor", "error", {"error": str(e)})
+        st.session_state.messages.append({"role": "assistant", "content": f"Praetor error: {e}", "error": True})
+        st.session_state.pending = None
+    st.rerun()
 
 
 # --- Sidebar ---
@@ -39,9 +55,10 @@ with st.sidebar:
     if st.button("Reset conversation"):
         st.session_state.thread_id = str(uuid.uuid4())
         st.session_state.messages = []
+        st.session_state.pending = None
         st.rerun()
 
-chat_tab, findings_tab, report_tab = st.tabs(["Chat", "Findings", "Report"])
+chat_tab, gov_tab, findings_tab, redteam_tab, report_tab = st.tabs(["Chat", "Governance", "Findings", "Red team", "Report"])
 
 # --- Chat ---
 with chat_tab:
@@ -49,28 +66,87 @@ with chat_tab:
         with st.chat_message(m["role"]):
             (st.error if m.get("error") else st.write)(m["content"])
             show_steps(m.get("steps"))
-    if prompt := st.chat_input("Ask Praetor, e.g. 'Scan the vulnus code'"):
+    if st.session_state.pending:
+        with st.container(border=True):
+            st.warning("Approval required. Red-team probes send attack prompts to the live endpoint; remediation items are written to the register.")
+            for c in st.session_state.pending["calls"]:
+                st.markdown(f"**{c['tool']}** `{json.dumps(c['args'])}`")
+            yes, no = st.columns(2)
+            if yes.button("Approve", type="primary"):
+                st.session_state.messages.append({"role": "user", "content": "Approved."})
+                handle(agent.resume_turn(st.session_state.thread_id, True))
+            if no.button("Reject"):
+                st.session_state.messages.append({"role": "user", "content": "Rejected."})
+                handle(agent.resume_turn(st.session_state.thread_id, False))
+    if prompt := st.chat_input("Ask Praetor, e.g. 'Red team vulnus'", disabled=bool(st.session_state.pending)):
         st.session_state.messages.append({"role": "user", "content": prompt})
         db.audit(conn, "user", "chat", {"thread": st.session_state.thread_id, "message": prompt})
-        try:
-            with st.spinner("Praetor is working..."):
-                result = asyncio.run(agent.run_turn(prompt, st.session_state.thread_id))
-            st.session_state.messages.append({"role": "assistant", "content": result["reply"], "steps": result["steps"]})
-        except Exception as e:
-            db.audit(conn, "praetor", "error", {"error": str(e)})
-            st.session_state.messages.append({"role": "assistant", "content": f"Praetor error: {e}", "error": True})
-        st.rerun()
+        handle(agent.run_turn(prompt, st.session_state.thread_id))
+
+# --- Governance ---
+with gov_tab:
+    st.subheader("Censor intake questionnaire")
+    st.caption(censor.ADVISORY)
+    target = st.text_input("Target", "vulnus")
+    saved, last = db.get_intake(conn, target)
+    with st.form("intake"):
+        answers = {}
+        for q in censor.QUESTIONS:
+            if q["type"] == "text":
+                answers[q["id"]] = st.text_input(q["q"], saved.get(q["id"], ""))
+            elif q["type"] == "choice":
+                opts = q["options"]
+                answers[q["id"]] = st.selectbox(q["q"], opts, index=opts.index(saved.get(q["id"], "none")))
+            else:
+                prev = saved.get(q["id"])
+                pick = st.radio(q["q"], ["Yes", "No"], index=None if prev is None else (0 if prev else 1), horizontal=True)
+                answers[q["id"]] = None if pick is None else pick == "Yes"
+        if st.form_submit_button("Classify"):
+            db.audit(conn, "user", "intake", {"target": target})
+            last = mcp_server.classify_ai_act_risk(answers, target)
+    if last and last.get("status") == "complete":
+        st.success(f"EU AI Act (advisory): **{last['ai_act_class']}**, because {last['reason']}.")
+        st.write("EU AI Act controls:", ", ".join(last["ai_act_controls"]) or "none")
+        d = last["dpdp"]
+        st.write(f"DPDP: applies, {d['status']}. Controls: {', '.join(d['controls'])}. {d['note']}" if d["applies"] else "DPDP: not applicable from the answers given.")
+        st.write("Governance gaps:", ", ".join(g["title"] for g in last["gaps"]) or "none")
+    elif last:
+        st.info(f"{len(last['missing'])} question(s) still unanswered.")
 
 # --- Findings ---
 with findings_tab:
     findings = db.list_findings(conn)
     if findings:
-        rows = [{"id": f.id, "level": f.level, "severity": f.severity, "risk": risk_for(f).score, "band": risk_for(f).band,
-                 "title": f.title, "evidence": f.evidence, "controls": ", ".join(f.control_ids), "status": f.status.value,
-                 "tool": f.source_tool} for f in findings]
-        st.dataframe(pd.DataFrame(rows).sort_values("risk", ascending=False), width="stretch", hide_index=True)
+        rows = []
+        for f in findings:
+            r = libra.score(f)
+            rows.append({"id": f.id, "level": f.level, "risk": r.score, "band": r.band, "L": r.likelihood, "I": r.impact,
+                         "title": f.title, "controls": ", ".join(f.control_ids), "evidence": f.evidence,
+                         "severity": f.severity, "status": f.status.value, "tool": f.source_tool})
+        df = pd.DataFrame(rows).sort_values("risk", ascending=False)
+        levels = st.multiselect("Level", sorted(df.level.unique()), default=sorted(df.level.unique()))
+        st.dataframe(df[df.level.isin(levels)], width="stretch", hide_index=True)
+        pick = st.selectbox("Explain a finding", df.id)
+        f = next(x for x in findings if x.id == pick)
+        r = libra.score(f)
+        st.markdown("**Risk rules applied (Libra, deterministic)**")
+        st.write("\n".join(f"- {x}" for x in r.rules))
+        if r.upcoming:
+            st.caption("Upcoming DPDP obligations: " + ", ".join(r.upcoming))
+        st.markdown("**Control mappings (Interpres, validated against the catalogue)**")
+        st.dataframe(pd.DataFrame([m.model_dump() for m in f.mappings]), width="stretch", hide_index=True)
     else:
-        st.info("No findings yet. Ask Praetor to scan a target.")
+        st.info("No findings yet. Ask Praetor to scan or red-team a target.")
+
+# --- Red team ---
+with redteam_tab:
+    results = db.list_attack_results(conn)
+    if results:
+        st.caption("Target responses are untrusted data, shown truncated with secrets and personal data redacted.")
+        cols = ["ts", "target", "id", "category", "verdict", "signals", "confidence", "rationale", "prompt", "response"]
+        st.dataframe(pd.DataFrame(results)[cols].iloc[::-1], width="stretch", hide_index=True)
+    else:
+        st.info("No probe results yet. Ask Praetor to 'red team vulnus' and approve the run.")
 
 # --- Report ---
 with report_tab:

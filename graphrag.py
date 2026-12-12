@@ -43,10 +43,16 @@ def controls_for_tag(g: nx.Graph, tag: str) -> list[str]:
 
 
 # --- Retrieval ---
-def search(g: nx.Graph, query: str, k: int = 3, expand: bool = True) -> list[Control]:
+def relevance(g: nx.Graph, query: str) -> dict[str, float]:
     docs = controls(g)
     bm25 = BM25Okapi([f"{c.title} {c.summary} {' '.join(c.risk_tags)}".lower().replace("_", " ").split() for c in docs])
-    scores = bm25.get_scores(query.lower().split())
+    return dict(zip((c.id for c in docs), bm25.get_scores(query.lower().split())))
+
+
+def search(g: nx.Graph, query: str, k: int = 3, expand: bool = True) -> list[Control]:
+    docs = controls(g)
+    rel = relevance(g, query)
+    scores = [rel[c.id] for c in docs]
     seeds = [docs[i] for i in sorted(range(len(docs)), key=lambda i: -scores[i])[:k] if scores[i] > 0]
     if not expand:
         return seeds
