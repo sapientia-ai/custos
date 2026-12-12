@@ -54,6 +54,14 @@ def chat_model(provider: str = PROVIDER, **kw):
 
 MODEL_NAME = model_label(PROVIDER)
 
+
+def scrub(text: str) -> str:
+    """Remove the values of any configured keys from text before it is logged or shown."""
+    for name, value in os.environ.items():
+        if value and len(value) >= 8 and any(w in name.upper() for w in ("KEY", "TOKEN", "SECRET", "PASSWORD")):
+            text = text.replace(value, f"<{name}>")
+    return text
+
 # --- Settings ---
 TRACING = os.getenv("LANGSMITH_TRACING", "false").lower() == "true" and bool(os.getenv("LANGSMITH_API_KEY"))
 os.environ["LANGSMITH_TRACING"] = "true" if TRACING else "false"

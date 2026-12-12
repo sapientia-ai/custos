@@ -1,0 +1,7 @@
+# Custos is a local tool: listen on this machine only, so nobody on the network can use it or spend its LLM key
+[server]
+address = "127.0.0.1"
+headless = true
+
+[browser]
+gatherUsageStats = false

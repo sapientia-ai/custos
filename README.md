@@ -75,7 +75,7 @@ custos/
 ├── samples/            # sample chat transcript and sample report (HTML/CSV/JSON)
 ├── demo_target/vulnus/ # intentionally vulnerable demo chatbot (synthetic data)
 ├── docs/               # architecture, demo script, testing your own agent
-└── tests/              # 82 pytest tests incl. failure cases, + 5 optional live-LLM tests
+└── tests/              # 87 pytest tests incl. failure cases, + 5 optional live-LLM tests
 ```
 
 ## Setup
@@ -221,7 +221,7 @@ Each of these has a test in `tests/test_day5.py`:
 
 ## LLM mode tested with Ollama qwen3.5:4b
 
-I ran the graph with a real local model: Ollama `qwen3.5:4b` (4.2B parameters, Q4_K_M, 4k context) on an RTX 5050 laptop GPU. The setting was `LLM_PROVIDER=ollama`, with the default Ollama URL and model. GPT-4o has not been tested yet, because no OpenAI key was available. Each row is a new conversation, except the dependency check, which follows the code scan in the same thread.
+I ran the graph with a real local model: Ollama `qwen3.5:4b` (4.2B parameters, Q4_K_M, 4k context) on an RTX 5050 laptop GPU. The setting was `LLM_PROVIDER=ollama`, with the default Ollama URL and model. GPT-4o has not been tested yet: the OpenAI account has no API credits (HTTP 429, "no credits remaining"). When it is selected, Praetor reports the error and falls back to the rule-based router. Each row is a new conversation, except the dependency check, which follows the code scan in the same thread.
 
 | Request | Tool the model chose (arguments) | Result | Time |
 |---|---|---|---|
@@ -276,6 +276,29 @@ $env:CUSTOS_LLM_TESTS="1"; .venv\Scripts\pytest -q tests\test_llm.py
 ## Demo
 
 [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md) is a 6-minute walkthrough: tool selection, memory across a restart, approval, red team, governance, mapping and scoring, remediation, report and error handling.
+
+## Security of Custos itself
+
+Custos holds LLM keys and drives tools, so it is a target too. I assessed it with its own scanners by registering it as the target `custos-self`.
+
+- **Code scan:** no hard-coded secrets in the source.
+  - SHA1 is used only for stable finding IDs, now marked `usedforsecurity=False`.
+  - Bandit's remaining low findings are `subprocess` calls. These are argument lists with a fixed executable, so they are expected.
+  - The `.env` file is reported as **Plaintext secret in .env**, by variable name only, never the value.
+  - Test-fixture keys are reported as low "Secret-like test fixture value", and pytest asserts are ignored.
+- **Dependency scan:** pip-audit found no known vulnerabilities in Custos's own requirements.
+
+Protections:
+- **Local only:** `.streamlit/config.toml` binds the app to `127.0.0.1`, so nobody else on the network can use Custos or spend its LLM credit.
+- **Approval gate in code:** red teaming, full assessments and remediation always pause for a person, whichever model is selected. A prompt-injected model can request them but cannot run them.
+- **Target output is data:** it is redacted and never followed. This was tested live with an injecting target.
+- **Keys never logged:** values of `*KEY*`, `*TOKEN*`, `*SECRET*` and `*PASSWORD*` variables are scrubbed from error messages before they reach the audit log, the UI or reports. Profiles store variable names, never values. A search of the database, checkpoints, reports and app logs found no key values, and `.env` has never been committed.
+
+Recommendations for the key you use:
+- Create a **project-scoped OpenAI key with a monthly spend limit**, used only for Custos.
+- Keep `.env` readable only by your user account. You can also set the key as an environment variable instead of writing it to `.env`.
+- **Rotate the key** if the machine is shared, compromised, or the key ever appears in a log or screenshot.
+- Prefer Ollama for confidential targets, because nothing leaves the machine.
 
 ## Responsible use
 

@@ -40,7 +40,7 @@ def handle(call):
         st.session_state.messages.append({"role": "assistant", "content": result["reply"], "steps": result["steps"]})
         st.session_state.pending = result.get("pending")
     except Exception as e:
-        db.audit(conn, "praetor", "error", {"error": str(e)})
+        db.audit(conn, "praetor", "error", {"error": config.scrub(str(e))})
         st.session_state.messages.append({"role": "assistant", "content": f"Praetor error: {e}", "error": True})
         st.session_state.pending = None
     st.rerun()

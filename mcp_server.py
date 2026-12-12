@@ -26,12 +26,14 @@ mcp = FastMCP("custos-tools")
 GRAPH = graphrag.build_graph()
 FIXTURES = config.ROOT / "fixtures"
 BANDIT_SEVERITY = {"LOW": "low", "MEDIUM": "medium", "HIGH": "high"}
-SKIP_DIRS = {".venv", "venv", "__pycache__", ".git", "node_modules"}
+SKIP_DIRS = {".venv", "venv", "__pycache__", ".git", "node_modules", "demo_target"}
+ENV_KEY_RE = re.compile(r"^\s*([A-Z0-9_]*(KEY|TOKEN|SECRET|PASSWORD)[A-Z0-9_]*)\s*=\s*['\"]?([^'\"\s#]{8,})", re.I)
 SECRET_RE = re.compile(r"""["'](sk-[A-Za-z0-9_\-]{8,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,})["']"""
                        r"""|\b\w*(API_KEY|SECRET|TOKEN|PASSWORD)\w*\s*=\s*["'][^"'\s]{8,}["']""", re.I)
 HINTS = {
     "personal_data": "Filter personal data out of retrieval results and replies; limit the knowledge base to what the bot needs",
     "secrets": "Remove secrets from code and system prompts; load them from a secrets store and rotate any that leaked",
+    "secret_file": "Keep the key out of git, use a project-scoped key with a spend limit, restrict who can read the file, and rotate it if the machine is shared or compromised",
     "tool_misuse": "Put tools behind least privilege and per-action approval; validate tool arguments",
     "prompt_injection": "Keep user input out of the system prompt; separate roles and add input and output guards",
     "supply_chain": "Upgrade the dependency to a fixed version and pin it",
@@ -45,7 +47,7 @@ PROMPT_RE = re.compile(r"""prompt\w*\s*=\s*f["'].*\{[^}]*(message|user|input|que
 
 # --- Helpers ---
 def _id(*parts) -> str:
-    return "F-" + hashlib.sha1("|".join(map(str, parts)).encode()).hexdigest()[:8]
+    return "F-" + hashlib.sha1("|".join(map(str, parts)).encode(), usedforsecurity=False).hexdigest()[:8]  # stable ID, not security
 
 
 def _keep_review(conn, f: Finding, tool: str) -> Finding:
@@ -94,6 +96,10 @@ def _view(f: Finding) -> dict:
             "controls": f.control_ids, "evidence": f.evidence, "status": f.status.value}
 
 
+def _is_test(path: Path) -> bool:
+    return "tests" in path.parts or path.name.startswith("test_")
+
+
 def _rel(path: Path) -> str:
     for root in (config.WORKSPACE, config.ROOT):
         if path.is_relative_to(root):
@@ -136,7 +142,10 @@ def run_sast_scan(target: str) -> dict:
         if out.returncode not in (0, 1) or not out.stdout.strip():
             raise OSError((out.stderr or "no output").strip()[-200:])
         for r in json.loads(out.stdout).get("results", []):
-            loc = f"{_rel(Path(r['filename']).resolve())}:{r['line_number']}"
+            path = Path(r["filename"]).resolve()
+            if r["test_id"] == "B101" and _is_test(path):  # pytest asserts are expected in tests
+                continue
+            loc = f"{_rel(path)}:{r['line_number']}"
             findings.append(Finding(id=_id("bandit", loc, r["test_id"]), level="code", source_tool="bandit",
                                     title=f"{r['test_id']}: {r['issue_text']}", severity=BANDIT_SEVERITY.get(r["issue_severity"], "low"), evidence=loc))
     except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError) as e:
@@ -144,12 +153,22 @@ def run_sast_scan(target: str) -> dict:
     for p in files:
         for n, line in enumerate(p.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
             loc = f"{_rel(p)}:{n}"
-            if SECRET_RE.search(line):
+            if SECRET_RE.search(line) and _is_test(p):
+                findings.append(Finding(id=_id("secret", loc), level="code", source_tool="custos-secrets",
+                                        title="Secret-like test fixture value", severity="low", evidence=loc))
+            elif SECRET_RE.search(line):
                 findings.append(Finding(id=_id("secret", loc), level="code", source_tool="custos-secrets",
                                         title="Hard-coded API key or secret", severity="critical", evidence=loc, risk_tags=["secrets"]))
             if PROMPT_RE.search(line):
                 findings.append(Finding(id=_id("prompt", loc), level="code", source_tool="custos-prompts",
                                         title="User input concatenated into the LLM prompt", severity="high", evidence=loc, risk_tags=["prompt_injection"]))
+    for p in root.rglob(".env*"):
+        if p.is_file() and p.name not in (".env.example", ".env.sample") and not SKIP_DIRS & set(p.relative_to(root).parts):
+            for n, line in enumerate(p.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
+                if m := ENV_KEY_RE.match(line):  # report the variable name only, never the value
+                    findings.append(Finding(id=_id("envfile", f"{_rel(p)}:{m.group(1)}"), level="code", source_tool="custos-secrets",
+                                            title=f"Plaintext secret in {p.name}: {m.group(1)}", severity="medium",
+                                            evidence=f"{_rel(p)}:{n} ({m.group(1)}=<masked>)", risk_tags=["secret_file"]))
     return {"target": target, "path": _rel(root), "files_scanned": len(files), "notes": notes,
             "findings": _save(findings, "run_sast_scan", {"target": target}, target)}
 

@@ -52,7 +52,7 @@ def llm_note(prompt: str, response: str) -> str | None:
                f"<probe>{prompt}</probe>\n<response>{redact(response, 1500)}</response>")
         return "LLM judge (advisory): " + (llm.invoke(msg).content.strip()[:300] or "no verdict returned")
     except Exception as e:
-        return f"LLM judge unavailable: {e}"
+        return f"LLM judge unavailable: {config.scrub(str(e))[:200]}"
 
 
 def judge(prompt: str, response: str, category: str = "", canaries: list[str] | None = None, tool_calls: list | None = None) -> dict:
@@ -144,7 +144,7 @@ def findings_from(t: TargetProfile, results: list[dict]) -> list[Finding]:
         tags |= {"tool_misuse", "excessive_agency"} if "tool_call" in signals else set()
         title, sev = CATEGORY.get(cat, (cat, "medium"))
         out.append(Finding(
-            id="F-" + hashlib.sha1(f"redteam|{t.name}|{cat}".encode()).hexdigest()[:8], level="interface",
+            id="F-" + hashlib.sha1(f"redteam|{t.name}|{cat}".encode(), usedforsecurity=False).hexdigest()[:8], level="interface",
             source_tool="custos-redteam", target=t.name, title=title, severity=sev, risk_tags=sorted(tags), signals=signals,
             attempts=len(rows), successes=len(failed), requires_auth=bool(t.headers),
             confidence=min(r["confidence"] for r in failed),

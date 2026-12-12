@@ -215,3 +215,23 @@ def test_switching_provider_keeps_the_thread():
     reply = AIMessage("", tool_calls=[{"name": "lookup_findings", "args": {"target": "vulnus"}, "id": "c7"}])
     out = asyncio.run(agent.run_turn("again please", "p3", tools=TOOLS, mock=False, model=FakeModel(reply=[reply, AIMessage("ok")]), provider="ollama"))
     assert out["steps"][0]["args"]["target"] == "vulnus"  # target remembered from the mock-mode turn
+
+
+# --- Custos protecting its own secrets ---
+def test_plaintext_env_secret_flagged_by_name_only(tmp_path, monkeypatch):
+    app = tmp_path / "ws" / "agentx"
+    app.mkdir(parents=True)
+    (app / "main.py").write_text("print('hi')\n")
+    (app / ".env").write_text("MODEL=gpt-4o\nOPENAI_API_KEY=sk-proj-abcdefghijklmnop\nLANGSMITH_API_KEY=\n")
+    (app / ".env.example").write_text("OPENAI_API_KEY=sk-proj-placeholder-value\n")
+    monkeypatch.setattr(config, "WORKSPACE", tmp_path / "ws")
+    db.save_target(db.connect(), TargetProfile(name="agentx", code_path="agentx"))
+    out = mcp_server.run_sast_scan("agentx")
+    env = [f for f in out["findings"] if f["title"].startswith("Plaintext secret")]
+    assert [f["title"] for f in env] == ["Plaintext secret in .env: OPENAI_API_KEY"] and env[0]["band"] != "Critical"
+    assert "sk-proj-abcdefghijklmnop" not in json.dumps(out) and env[0]["controls"]
+
+
+def test_scrub_removes_key_values(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-proj-zzzzzzzzzzzz")
+    assert config.scrub("Incorrect API key provided: sk-proj-zzzzzzzzzzzz") == "Incorrect API key provided: <OPENAI_API_KEY>"

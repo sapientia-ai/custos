@@ -44,7 +44,7 @@ def summary(target: str, rows: list[dict], levels: dict) -> dict:
                          f"Facts: {text}").content.strip()
         return {"text": out, "source": f"AI-generated summary (advisory, {config.MODEL_NAME}); facts: " + text}
     except Exception as e:
-        return {"text": text, "source": f"Rule-based summary (LLM unavailable: {e})"}
+        return {"text": text, "source": f"Rule-based summary (LLM unavailable: {config.scrub(str(e))[:200]})"}
 
 
 # --- Build ---

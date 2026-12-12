@@ -184,7 +184,7 @@ def llm_agent(tools, model=None, provider: str = config.PROVIDER):
                     call["args"]["target"] = _closest(call["args"]["target"])
             return {"messages": [out]}
         except Exception as e:
-            db.audit(db.connect(), "praetor", "llm_error", {"error": str(e)[:300]})
+            db.audit(db.connect(), "praetor", "llm_error", {"error": config.scrub(str(e))[:300]})
             out = (await mock_agent(state))["messages"][0]
             note = f"(LLM unavailable: {type(e).__name__}; I used the rule-based router.) "
             return {"messages": [AIMessage(note + _text(out), tool_calls=out.tool_calls)]}

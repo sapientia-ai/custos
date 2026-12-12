@@ -5,6 +5,7 @@ import graphrag
 from schemas import ControlMapping, Finding
 
 PER_FRAMEWORK = 2
+ALIASES = {"secret_file": "secrets"}  # tags that map like another tag without sharing its scoring rules
 
 
 # --- Validation ---
@@ -19,7 +20,7 @@ def validate(g: nx.Graph, control_ids: list[str]) -> list[str]:
 def map_finding(g: nx.Graph, f: Finding) -> Finding:
     shared: dict[str, list[str]] = {}
     for tag in f.risk_tags:
-        for cid in graphrag.controls_for_tag(g, tag):
+        for cid in graphrag.controls_for_tag(g, ALIASES.get(tag, tag)):
             shared.setdefault(cid, []).append(tag)
     rel = graphrag.relevance(g, f.title)
     best: dict[str, list[tuple[str, list[str]]]] = {}
