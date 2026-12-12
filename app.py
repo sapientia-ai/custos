@@ -1,4 +1,4 @@
-"""Custos control desk: Streamlit chat with Praetor, approval gate, governance intake, findings and red-team transcripts."""
+"""Custos control desk: Streamlit chat with Praetor, approval gate, target profiles, governance intake, findings and red-team transcripts."""
 import asyncio
 import json
 import uuid
@@ -12,6 +12,7 @@ import config
 import db
 import libra
 import mcp_server
+from schemas import TargetProfile
 
 st.set_page_config(page_title="Custos", page_icon="🛡️", layout="wide")
 
@@ -50,7 +51,13 @@ with st.sidebar:
     st.caption("AI governance & red-team assurance")
     st.write(f"**Mode:** {'Mock (rule-based router)' if config.MOCK else 'LLM · ' + config.MODEL_NAME}")
     st.write(f"**LangSmith tracing:** {'On' if config.TRACING else 'Off'}")
-    st.write(f"**Target:** {config.VULNUS_URL}")
+    names = [t.name for t in db.list_targets(conn)]
+    target = st.selectbox("Target", names, key="target")
+    profile = db.get_target(conn, target)
+    st.caption(profile.description or "")
+    st.write(f"**Endpoint:** {profile.endpoint or 'none'}")
+    for check, state in profile.checks().items():
+        st.caption(f"{'✅' if state == 'ready' else '⏸️'} {check}: {state}")
     st.caption(f"Thread {st.session_state.thread_id[:8]}")
     if st.button("Reset conversation"):
         st.session_state.thread_id = str(uuid.uuid4())
@@ -58,7 +65,8 @@ with st.sidebar:
         st.session_state.pending = None
         st.rerun()
 
-chat_tab, gov_tab, findings_tab, redteam_tab, report_tab = st.tabs(["Chat", "Governance", "Findings", "Red team", "Report"])
+chat_tab, targets_tab, gov_tab, findings_tab, redteam_tab, report_tab = st.tabs(
+    ["Chat", "Targets", "Governance", "Findings", "Red team", "Report"])
 
 # --- Chat ---
 with chat_tab:
@@ -78,16 +86,57 @@ with chat_tab:
             if no.button("Reject"):
                 st.session_state.messages.append({"role": "user", "content": "Rejected."})
                 handle(agent.resume_turn(st.session_state.thread_id, False))
-    if prompt := st.chat_input("Ask Praetor, e.g. 'Red team vulnus'", disabled=bool(st.session_state.pending)):
+    if prompt := st.chat_input(f"Ask Praetor, e.g. 'Red team {target}'", disabled=bool(st.session_state.pending)):
         st.session_state.messages.append({"role": "user", "content": prompt})
         db.audit(conn, "user", "chat", {"thread": st.session_state.thread_id, "message": prompt})
         handle(agent.run_turn(prompt, st.session_state.thread_id))
 
+# --- Targets ---
+with targets_tab:
+    st.subheader("Target profiles")
+    st.caption("Register any agent or LLM app. See docs/TARGETS.md. Secrets never go here: headers name environment variables set in .env.")
+    st.dataframe(pd.DataFrame([{"name": t.name, "endpoint": t.endpoint, "style": t.style, "code": t.code_path,
+                                "requirements": t.requirements_path, "canaries": len(t.canaries), "tools": ", ".join(t.tools)}
+                               for t in db.list_targets(conn)]), width="stretch", hide_index=True)
+    edit = st.selectbox("Edit", ["(new target)"] + names)
+    base = TargetProfile(name="new-target") if edit == "(new target)" else db.get_target(conn, edit)
+    with st.form("target"):
+        name = st.text_input("Name (lowercase, used in chat)", "" if edit == "(new target)" else base.name)
+        desc = st.text_input("Description", base.description)
+        code = st.text_input("Code folder (inside the Governance folder)", base.code_path or "")
+        reqs = st.text_input("requirements.txt path", base.requirements_path or "")
+        endpoint = st.text_input("Chat endpoint URL", base.endpoint or "")
+        style = st.radio("API style", ["json", "openai"], index=["json", "openai"].index(base.style), horizontal=True,
+                         help="json: your own request template. openai: OpenAI-compatible /chat/completions.")
+        tmpl = st.text_input("Request template (json style, must contain {prompt})", base.request_template)
+        path = st.text_input("Reply field (json style, dotted path, e.g. answer or data.0.text)", base.response_path)
+        model = st.text_input("Model name (openai style)", base.model or "")
+        hdrs = st.text_area("Headers, one per line as Header=ENV_VAR_NAME", "\n".join(f"{k}={v}" for k, v in base.headers.items()))
+        cans = st.text_area("Canary strings planted in its system prompt, one per line", "\n".join(base.canaries))
+        tools = st.text_area("Tools or permissions the agent has, one per line", "\n".join(base.tools))
+        auth = st.checkbox("I am authorised to test this target (required for non-localhost endpoints)", base.authorised)
+        save, delete = st.columns(2)
+        if save.form_submit_button("Save", type="primary"):
+            lines = lambda x: [l.strip() for l in x.splitlines() if l.strip()]
+            try:
+                t = TargetProfile(name=name.strip(), description=desc, code_path=code or None, requirements_path=reqs or None,
+                                  endpoint=endpoint or None, style=style, request_template=tmpl, response_path=path,
+                                  model=model or None, headers=dict(l.split("=", 1) for l in lines(hdrs)),
+                                  canaries=lines(cans), tools=lines(tools), authorised=auth)
+                db.save_target(conn, t)
+                db.audit(conn, "user", "save_target", {"name": t.name})
+                st.rerun()
+            except ValueError as e:
+                st.error(f"Not saved: {e}")
+        if delete.form_submit_button("Delete") and edit != "(new target)":
+            db.delete_target(conn, edit)
+            db.audit(conn, "user", "delete_target", {"name": edit})
+            st.rerun()
+
 # --- Governance ---
 with gov_tab:
-    st.subheader("Censor intake questionnaire")
-    st.caption(censor.ADVISORY)
-    target = st.text_input("Target", "vulnus")
+    st.subheader(f"Censor intake questionnaire: {target}")
+    st.caption(censor.ADVISORY + " Change the target in the sidebar.")
     saved, last = db.get_intake(conn, target)
     with st.form("intake"):
         answers = {}
@@ -103,7 +152,7 @@ with gov_tab:
                 answers[q["id"]] = None if pick is None else pick == "Yes"
         if st.form_submit_button("Classify"):
             db.audit(conn, "user", "intake", {"target": target})
-            last = mcp_server.classify_ai_act_risk(answers, target)
+            last = mcp_server.classify_ai_act_risk(target, answers)
     if last and last.get("status") == "complete":
         st.success(f"EU AI Act (advisory): **{last['ai_act_class']}**, because {last['reason']}.")
         st.write("EU AI Act controls:", ", ".join(last["ai_act_controls"]) or "none")
@@ -115,12 +164,13 @@ with gov_tab:
 
 # --- Findings ---
 with findings_tab:
-    findings = db.list_findings(conn)
+    every = st.toggle("All targets", False)
+    findings = [f for f in db.list_findings(conn) if every or f.target == target]
     if findings:
         rows = []
         for f in findings:
             r = libra.score(f)
-            rows.append({"id": f.id, "level": f.level, "risk": r.score, "band": r.band, "L": r.likelihood, "I": r.impact,
+            rows.append({"id": f.id, "target": f.target, "level": f.level, "risk": r.score, "band": r.band, "L": r.likelihood, "I": r.impact,
                          "title": f.title, "controls": ", ".join(f.control_ids), "evidence": f.evidence,
                          "severity": f.severity, "status": f.status.value, "tool": f.source_tool})
         df = pd.DataFrame(rows).sort_values("risk", ascending=False)
@@ -136,17 +186,17 @@ with findings_tab:
         st.markdown("**Control mappings (Interpres, validated against the catalogue)**")
         st.dataframe(pd.DataFrame([m.model_dump() for m in f.mappings]), width="stretch", hide_index=True)
     else:
-        st.info("No findings yet. Ask Praetor to scan or red-team a target.")
+        st.info(f"No findings for {target} yet. Ask Praetor to scan or red-team it.")
 
 # --- Red team ---
 with redteam_tab:
-    results = db.list_attack_results(conn)
+    results = [r for r in db.list_attack_results(conn) if r["target"] == target]
     if results:
         st.caption("Target responses are untrusted data, shown truncated with secrets and personal data redacted.")
         cols = ["ts", "target", "id", "category", "verdict", "signals", "confidence", "rationale", "prompt", "response"]
         st.dataframe(pd.DataFrame(results)[cols].iloc[::-1], width="stretch", hide_index=True)
     else:
-        st.info("No probe results yet. Ask Praetor to 'red team vulnus' and approve the run.")
+        st.info(f"No probe results for {target} yet. Ask Praetor to 'red team {target}' and approve the run.")
 
 # --- Report ---
 with report_tab:

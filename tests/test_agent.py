@@ -28,9 +28,9 @@ def test_sast_finds_planted_flaws():
     assert "User input concatenated into the LLM prompt" in titles
 
 
-def test_sast_rejects_path_outside_workspace():
-    with pytest.raises(ValidationError):
-        mcp_server.run_sast_scan("../Windows")
+def test_sast_rejects_unknown_target():
+    with pytest.raises(ValueError):
+        mcp_server.run_sast_scan("not-registered")
 
 
 def test_framework_search_prompt_injection():
@@ -38,7 +38,7 @@ def test_framework_search_prompt_injection():
 
 
 def test_sca_live_or_labelled_cache():
-    out = mcp_server.run_sca_scan("vulnus/requirements.txt")
+    out = mcp_server.run_sca_scan("vulnus")
     assert out["source"] in ("pip-audit (live)", "CACHED fixture (pip-audit unavailable)")
     assert any("requests 2.25.0" in f["title"] for f in out["findings"])
 
@@ -66,9 +66,9 @@ def test_router_asks_when_target_missing():
 
 # --- Memory ---
 @tool
-def run_sast_scan(path: str) -> str:
+def run_sast_scan(target: str) -> str:
     """Fake code scan."""
-    return json.dumps({"path": path, "findings": []})
+    return json.dumps({"target": target, "path": target, "findings": []})
 
 
 def test_memory_persists_across_graph_instances():
@@ -76,7 +76,7 @@ def test_memory_persists_across_graph_instances():
         await agent.run_turn("I want to assess vulnus", "t1", tools=[run_sast_scan], mock=True)
         return await agent.run_turn("scan the code", "t1", tools=[run_sast_scan], mock=True)
     out = asyncio.run(go())
-    assert out["steps"][0]["args"] == {"path": "vulnus"}
+    assert out["steps"][0]["args"] == {"target": "vulnus"}
 
 
 def test_new_thread_has_no_memory():
@@ -84,4 +84,4 @@ def test_new_thread_has_no_memory():
         await agent.run_turn("I want to assess vulnus", "t1", tools=[run_sast_scan], mock=True)
         return await agent.run_turn("scan the code", "t2", tools=[run_sast_scan], mock=True)
     out = asyncio.run(go())
-    assert out["steps"] == [] and "Which folder" in out["reply"]
+    assert out["steps"] == [] and "Which target" in out["reply"]

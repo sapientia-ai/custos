@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import db
 import graphrag
-from schemas import Remediation, RiskScore, TargetSpec
+from schemas import Remediation, RiskScore, TargetProfile
 
 
 @pytest.mark.parametrize("l,i,band", [(1, 4, "Low"), (3, 3, "Medium"), (4, 4, "High"), (5, 4, "Critical")])
@@ -24,20 +24,20 @@ def test_risk_out_of_range():
 
 def test_path_traversal_rejected():
     with pytest.raises(ValidationError):
-        TargetSpec(name="x", type="rag", source_path="../../Windows")
+        TargetProfile(name="x1", code_path="../../Windows")
 
 
 def test_workspace_path_allowed():
-    assert TargetSpec(name="v", type="rag", source_path="vulnus").source_path.endswith("vulnus")
+    assert TargetProfile(name="v1", code_path="vulnus").code_path == "vulnus"
 
 
 def test_non_localhost_rejected():
     with pytest.raises(ValidationError):
-        TargetSpec(name="x", type="rag", endpoint="https://example.com/chat")
+        TargetProfile(name="x1", endpoint="https://example.com/chat")
 
 
 def test_localhost_allowed():
-    assert TargetSpec(name="v", type="rag", endpoint="http://127.0.0.1:8001/chat").endpoint
+    assert TargetProfile(name="v1", endpoint="http://127.0.0.1:8001/chat").endpoint
 
 
 def test_duplicate_remediation_blocked():

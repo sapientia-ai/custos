@@ -1,13 +1,14 @@
-"""SQLite persistence for findings, attack results, intake answers, remediations and the audit log."""
+"""SQLite persistence for target profiles, findings, attack results, intake answers, remediations and the audit log."""
 import json
 import sqlite3
 from datetime import datetime
 from pathlib import Path
 
 import config
-from schemas import Finding, Remediation
+from schemas import Finding, Remediation, TargetProfile, vulnus_profile
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS targets (name TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS findings (id TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS remediations (
     id INTEGER PRIMARY KEY AUTOINCREMENT, finding_id TEXT NOT NULL, action TEXT NOT NULL,
@@ -31,7 +32,31 @@ def connect(path: Path | str | None = None) -> sqlite3.Connection:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, check_same_thread=False)
     conn.executescript(SCHEMA)
+    if not conn.execute("SELECT 1 FROM targets").fetchone():
+        save_target(conn, vulnus_profile())
     return conn
+
+
+# --- Targets ---
+def save_target(conn, t: TargetProfile) -> None:
+    conn.execute("INSERT OR REPLACE INTO targets VALUES (?, ?)", (t.name, t.model_dump_json()))
+    conn.commit()
+
+
+def list_targets(conn) -> list[TargetProfile]:
+    return [TargetProfile.model_validate_json(r[0]) for r in conn.execute("SELECT data FROM targets ORDER BY name")]
+
+
+def get_target(conn, name: str) -> TargetProfile:
+    row = conn.execute("SELECT data FROM targets WHERE name = ?", (name,)).fetchone()
+    if not row:
+        raise ValueError(f"unknown target '{name}'. Registered: {[t.name for t in list_targets(conn)]}")
+    return TargetProfile.model_validate_json(row[0])
+
+
+def delete_target(conn, name: str) -> None:
+    conn.execute("DELETE FROM targets WHERE name = ?", (name,))
+    conn.commit()
 
 
 # --- Findings ---
