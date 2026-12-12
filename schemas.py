@@ -51,14 +51,14 @@ class ControlMapping(BaseModel):
 
 class Review(BaseModel):
     ts: datetime = Field(default_factory=datetime.now)
-    actor: str = "reviewer"
+    actor: str = Field(default_factory=lambda: config.ACTOR)
     status: Status
     note: str = ""
     evidence: str = ""
 
     @model_validator(mode="after")
     def justified(self):
-        if self.status == Status.remediated and self.actor == "reviewer" and not self.evidence.strip():
+        if self.status == Status.remediated and self.actor != "retest" and not self.evidence.strip():
             raise ValueError("marking a finding remediated needs evidence of the fix")
         if self.status in (Status.rejected, Status.accepted) and not self.note.strip():
             raise ValueError(f"marking a finding {self.status.value} needs a reviewer note")

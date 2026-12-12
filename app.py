@@ -93,7 +93,7 @@ with chat_tab:
                 handle(agent.resume_turn(st.session_state.thread_id, False))
     if prompt := st.chat_input(f"Ask Praetor, e.g. 'Red team {target}'", disabled=bool(st.session_state.pending)):
         st.session_state.messages.append({"role": "user", "content": prompt})
-        db.audit(conn, "user", "chat", {"thread": st.session_state.thread_id, "message": prompt})
+        db.audit(conn, config.ACTOR, "chat", {"thread": st.session_state.thread_id, "message": prompt})
         handle(agent.run_turn(prompt, st.session_state.thread_id))
 
 # --- Targets ---
@@ -129,13 +129,13 @@ with targets_tab:
                                   model=model or None, headers=dict(l.split("=", 1) for l in lines(hdrs)),
                                   canaries=lines(cans), tools=lines(tools), authorised=auth)
                 db.save_target(conn, t)
-                db.audit(conn, "user", "save_target", {"name": t.name})
+                db.audit(conn, config.ACTOR, "save_target", {"name": t.name})
                 st.rerun()
             except ValueError as e:
                 st.error(f"Not saved: {e}")
         if delete.form_submit_button("Delete") and edit != "(new target)":
             db.delete_target(conn, edit)
-            db.audit(conn, "user", "delete_target", {"name": edit})
+            db.audit(conn, config.ACTOR, "delete_target", {"name": edit})
             st.rerun()
 
 # --- Governance ---
@@ -156,7 +156,7 @@ with gov_tab:
                 pick = st.radio(q["q"], ["Yes", "No"], index=None if prev is None else (0 if prev else 1), horizontal=True)
                 answers[q["id"]] = None if pick is None else pick == "Yes"
         if st.form_submit_button("Classify"):
-            db.audit(conn, "user", "intake", {"target": target})
+            db.audit(conn, config.ACTOR, "intake", {"target": target})
             last = mcp_server.classify_ai_act_risk(target, answers)
     if last and last.get("status") == "complete":
         st.success(f"EU AI Act (advisory): **{last['ai_act_class']}**, because {last['reason']}.")
@@ -208,7 +208,7 @@ with findings_tab:
                     st.error(f"Not saved: {e}")
         if st.button("Create remediation item for this finding"):
             out = mcp_server.create_remediation(f.id)
-            db.audit(conn, "user", "approved_remediation_from_ui", {"finding_id": f.id, "result": out["status"]})
+            db.audit(conn, config.ACTOR, "approved_remediation_from_ui", {"finding_id": f.id, "result": out["status"]})
             (st.success if out["status"] == "created" else st.warning)(
                 f"Created {out['id']}: {out['action']}" if out["status"] == "created" else "A remediation for this finding already exists.")
     else:

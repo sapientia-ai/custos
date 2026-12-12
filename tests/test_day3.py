@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import agent
 import censor
 import config
+import db
 import explorator
 import graphrag
 import interpres
@@ -110,6 +111,7 @@ def test_approval_pauses_and_reject_does_not_run():
         return await agent.resume_turn("a1", False, tools=[run_redteam_probe], mock=True)
     out = asyncio.run(go())
     assert CALLS == [] and out["pending"] is None and "declined" in out["reply"]
+    assert db.list_audit_rows(db.connect())[0]["actor"] == "test-run"
 
 
 def test_approve_runs_tool():

@@ -224,8 +224,8 @@ async def run_turn(message: str, thread_id: str, tools=None, mock: bool = config
     return await _invoke({"messages": [HumanMessage(message)]}, thread_id, tools, mock)
 
 
-async def resume_turn(thread_id: str, approved: bool, tools=None, mock: bool = config.MOCK) -> dict:
-    db.audit(db.connect(), "user", "approval", {"thread": thread_id, "approved": approved})
+async def resume_turn(thread_id: str, approved: bool, tools=None, mock: bool = config.MOCK, actor: str | None = None) -> dict:
+    db.audit(db.connect(), actor or config.ACTOR, "approval", {"thread": thread_id, "approved": approved})
     return await _invoke(Command(resume={"approved": approved}), thread_id, tools, mock)
 
 

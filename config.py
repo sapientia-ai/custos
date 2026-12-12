@@ -18,3 +18,4 @@ DB_PATH = ROOT / os.getenv("CUSTOS_DB", "data/custos.db")
 CHECKPOINT_PATH = ROOT / os.getenv("CUSTOS_CHECKPOINTS", "data/checkpoints.db")
 WORKSPACE = (ROOT / os.getenv("CUSTOS_WORKSPACE", "..")).resolve()
 PACKS_DIR = ROOT / "packs"
+ACTOR = os.getenv("CUSTOS_ACTOR", "user")  # who approvals, reviews and UI actions are recorded as; tests and smoke runs use "test-run"

@@ -75,7 +75,7 @@ Chat message → Praetor (LangGraph: `agent` node ⇄ `tools` node via `tools_co
 - Residual risk (likelihood 1) only after a reviewer records fix evidence or a retest no longer reproduces the finding.
 - DPDP obligations not yet in force (Rules 3 and 5–16, from 13 May 2027) are flagged and do not change the score. Bands: 1–4 Low, 5–9 Medium, 10–16 High, 17–25 Critical.
 
-**Review.** Findings move through open, accepted, rejected, needs-evidence, remediated and retest-required in the Findings tab. Accepted and rejected need a note, remediated needs evidence, and every change is audit-logged. Re-scans keep the review status; a remediated finding that still reproduces becomes retest-required, and one that no longer reproduces is marked "verified by retest".
+**Review.** Findings move through open, accepted, rejected, needs-evidence, remediated and retest-required in the Findings tab. Accepted and rejected need a note, remediated needs evidence, and every change is audit-logged. Approvals, reviews and UI actions are recorded under `CUSTOS_ACTOR` (default `user`); tests and scripted smoke runs record `test-run`, so they are never attributed to a person. Re-scans keep the review status; a remediated finding that still reproduces becomes retest-required, and one that no longer reproduces is marked "verified by retest".
 
 **Untrusted target output.** Responses are stored truncated with canaries, keys and personal data redacted, and are never used as instructions.
 
