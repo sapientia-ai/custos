@@ -79,6 +79,14 @@ class RiskScore(BaseModel):
         return risk_band(self.score)
 
 
+SEVERITY_RISK = {"low": (2, 2), "medium": (3, 3), "high": (4, 4), "critical": (5, 5)}
+
+
+def risk_for(f: "Finding") -> RiskScore:
+    likelihood, impact = SEVERITY_RISK[f.severity]
+    return RiskScore(finding_id=f.id, likelihood=likelihood, impact=impact)
+
+
 # --- Remediation ---
 class Remediation(BaseModel):
     finding_id: str

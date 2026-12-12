@@ -13,11 +13,14 @@ Governance/
 ├── vulnus/              # deliberately vulnerable demo target (separate app)
 └── custos/
     ├── app.py           # Streamlit control desk
+    ├── agent.py         # Praetor LangGraph agent (memory, mock mode)
+    ├── mcp_server.py    # MCP tool server (stdio)
     ├── config.py        # settings from .env
     ├── schemas.py       # Pydantic models
     ├── db.py            # SQLite: findings, remediations, audit log
     ├── graphrag.py      # framework knowledge graph + BM25 retrieval
     ├── packs/           # framework packs (JSON)
+    ├── fixtures/        # cached pip-audit result (offline fallback)
     └── tests/
 ```
 
@@ -30,7 +33,22 @@ python -m venv .venv
 copy .env.example .env
 ```
 
-Leave `CUSTOS_MOCK=1` to run without an LLM. For LangSmith tracing add a free `LANGSMITH_API_KEY`.
+- **Mock mode** (`CUSTOS_MOCK=1` or no `OPENAI_API_KEY`): a rule-based router picks the tool, so everything runs without an LLM.
+- **LLM mode**: set `CUSTOS_MOCK=0`, `OPENAI_API_KEY` and `MODEL_NAME`. For a local Ollama model set `OPENAI_BASE_URL=http://localhost:11434/v1` and any non-empty key.
+- **LangSmith**: set `LANGSMITH_TRACING=true` and a free `LANGSMITH_API_KEY`; runs appear in project `custos` as `praetor`.
+
+## How it works
+
+Chat message → Praetor (LangGraph: `agent` node ⇄ `tools` node via `tools_condition`) → tools loaded from the MCP server with `langchain-mcp-adapters` → findings saved to SQLite with rule-based risk scores → reply with tool calls shown in the chat. Conversation state is checkpointed per `thread_id` in `data/checkpoints.db`, so memory survives restarts; Reset starts a new thread.
+
+| MCP tool | Does |
+|---|---|
+| `framework_search` | GraphRAG search over the framework packs |
+| `run_sast_scan` | Bandit + secret and prompt-concatenation checks on a workspace folder |
+| `run_sca_scan` | pip-audit on pinned requirements (cached fixture if offline, labelled) |
+| `lookup_findings` | Stored findings filtered by level / severity |
+
+Try: "scan the vulnus code", "check vulnus dependencies", "which controls relate to prompt injection", "show high findings".
 
 ## Run
 
@@ -49,7 +67,7 @@ cd custos; .venv\Scripts\pytest -q
 ## Status
 
 - Day 1 (done): Vulnus target, schemas, SQLite, OWASP LLM and EU AI Act packs, GraphRAG retrieval, Streamlit skeleton, tests.
-- Day 2: Praetor LangGraph agent, MCP tool server, LangSmith tracing, memory.
+- Day 2 (done): Praetor LangGraph agent, MCP tool server, code and dependency scans, LangSmith tracing, checkpointed memory.
 - Day 3: red-team probes with authorization, governance intake, mapping, risk scoring.
 - Day 4: remediation, review tabs, report export.
 - Day 5: failure tests, diagram, demo, submission.

@@ -22,7 +22,8 @@ class DuplicateError(Exception):
 
 
 # --- Connection ---
-def connect(path: Path | str = config.DB_PATH) -> sqlite3.Connection:
+def connect(path: Path | str | None = None) -> sqlite3.Connection:
+    path = path or config.DB_PATH
     if str(path) != ":memory:":
         Path(path).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, check_same_thread=False)

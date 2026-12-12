@@ -37,6 +37,11 @@ def neighbors(g: nx.Graph, control_id: str) -> list[Control]:
     return [g.nodes[c]["control"] for c in sorted(related)]
 
 
+def controls_for_tag(g: nx.Graph, tag: str) -> list[str]:
+    node = f"tag:{tag}"
+    return sorted(g.neighbors(node)) if node in g else []
+
+
 # --- Retrieval ---
 def search(g: nx.Graph, query: str, k: int = 3, expand: bool = True) -> list[Control]:
     docs = controls(g)
