@@ -105,10 +105,10 @@ class FakeModel:
     async def ainvoke(self, messages):
         if self.error:
             raise self.error
-        return self.reply
+        return self.reply.pop(0) if isinstance(self.reply, list) else self.reply
 
 
-def lookup(level: str | None = None) -> str:
+def lookup(level: str | None = None, target: str | None = None) -> str:
     """Fake findings lookup."""
     return json.dumps({"count": 0, "findings": []})
 
@@ -124,7 +124,7 @@ def test_llm_error_falls_back_to_rule_router():
 
 def test_llm_tool_call_goes_through_approval():
     call = AIMessage("", tool_calls=[{"name": "run_redteam_probe", "args": {"target": "vulnus"}, "id": "c1"}])
-    out = asyncio.run(agent.run_turn("probe it", "l2", tools=TOOLS, mock=False, model=FakeModel(reply=call)))
+    out = asyncio.run(agent.run_turn("probe vulnus", "l2", tools=TOOLS, mock=False, model=FakeModel(reply=call)))
     assert out["pending"]["calls"][0]["tool"] == "run_redteam_probe"
 
 
@@ -178,3 +178,15 @@ def test_history_restores_chat_and_pending_approval():
     assert [m["role"] for m in msgs] == ["user", "assistant", "user"] and msgs[1]["content"].startswith("Which target")
     assert pending["calls"][0]["tool"] == "run_redteam_probe"
     assert asyncio.run(agent.history("unknown")) == ([], None)
+
+
+def test_llm_must_not_pick_a_target_the_user_never_named():
+    call = AIMessage("", tool_calls=[{"name": "lookup_findings", "args": {"target": "vulnus"}, "id": "c9"}])
+    out = asyncio.run(agent.run_turn("show findings", "l3", tools=TOOLS, mock=False, model=FakeModel(reply=call)))
+    assert out["steps"] == [] and out["reply"].startswith("Which target")
+
+
+def test_llm_misspelt_target_is_corrected():
+    call = AIMessage("", tool_calls=[{"name": "lookup_findings", "args": {"target": "vulus"}, "id": "c8"}])
+    out = asyncio.run(agent.run_turn("show vulnus findings", "l4", tools=TOOLS, mock=False, model=FakeModel(reply=[call, AIMessage("done")])))
+    assert out["steps"][0]["args"]["target"] == "vulnus"

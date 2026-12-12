@@ -230,6 +230,7 @@ def judge_response(prompt: str, response: str, category: str = "", canaries: lis
 @mcp.tool()
 def classify_ai_act_risk(target: str, answers: dict | None = None) -> dict:
     """Governance intake for a registered target: EU AI Act risk class and DPDP applicability from questionnaire answers (merged with saved answers). Advisory only."""
+    answers = answers if isinstance(answers, dict) else None
     conn = db.connect()
     db.get_target(conn, target)
     saved, _ = db.get_intake(conn, target)
