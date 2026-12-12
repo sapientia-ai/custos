@@ -1,11 +1,11 @@
-"""SQLite persistence for target profiles, findings, attack results, intake answers, remediations and the audit log."""
+"""SQLite persistence for target profiles, findings and reviews, attack results, intake answers, assessments, remediations and the audit log."""
 import json
 import sqlite3
 from datetime import datetime
 from pathlib import Path
 
 import config
-from schemas import Finding, Remediation, TargetProfile, vulnus_profile
+from schemas import Assessment, Finding, Remediation, Review, TargetProfile, vulnus_profile
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS targets (name TEXT PRIMARY KEY, data TEXT NOT NULL);
@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS remediations (
     data TEXT NOT NULL, UNIQUE(finding_id, action));
 CREATE TABLE IF NOT EXISTS attack_results (
     id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, target TEXT, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS assessments (id TEXT PRIMARY KEY, target TEXT, ts TEXT, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS intake (target TEXT PRIMARY KEY, answers TEXT NOT NULL, result TEXT);
 CREATE TABLE IF NOT EXISTS audit_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, actor TEXT, event TEXT, details TEXT);
@@ -74,6 +75,27 @@ def get_finding(conn, finding_id: str) -> Finding | None:
     return Finding.model_validate_json(row[0]) if row else None
 
 
+def review(conn, finding_id: str, r: Review) -> Finding:
+    f = get_finding(conn, finding_id)
+    if f is None:
+        raise ValueError(f"unknown finding: {finding_id}")
+    f = f.model_copy(update={"status": r.status, "reviews": [*f.reviews, r]})
+    add_finding(conn, f)
+    audit(conn, r.actor, "review", {"finding_id": finding_id, "status": r.status.value, "note": r.note})
+    return f
+
+
+# --- Assessments ---
+def save_assessment(conn, a: Assessment) -> None:
+    conn.execute("INSERT OR REPLACE INTO assessments VALUES (?, ?, ?, ?)", (a.id, a.target, a.created_at.isoformat(), a.model_dump_json()))
+    conn.commit()
+
+
+def latest_assessment(conn, target: str) -> Assessment | None:
+    row = conn.execute("SELECT data FROM assessments WHERE target = ? ORDER BY ts DESC LIMIT 1", (target,)).fetchone()
+    return Assessment.model_validate_json(row[0]) if row else None
+
+
 # --- Red team and intake ---
 def add_attack_results(conn, target: str, results: list[dict]) -> None:
     ts = datetime.now().isoformat(timespec="seconds")
@@ -109,8 +131,25 @@ def add_remediation(conn, r: Remediation) -> int:
     return cur.lastrowid
 
 
-def list_remediations(conn) -> list[Remediation]:
-    return [Remediation.model_validate_json(r[0]) for r in conn.execute("SELECT data FROM remediations")]
+def list_remediations(conn) -> list[dict]:
+    return [{"id": f"REM-{i:03d}", **Remediation.model_validate_json(d).model_dump()}
+            for i, d in conn.execute("SELECT id, data FROM remediations ORDER BY id")]
+
+
+def set_remediation_status(conn, rem_id: str, status: str) -> None:
+    rid = int(rem_id.removeprefix("REM-"))
+    row = conn.execute("SELECT data FROM remediations WHERE id = ?", (rid,)).fetchone()
+    if not row:
+        raise ValueError(f"unknown remediation: {rem_id}")
+    item = Remediation.model_validate_json(row[0]).model_copy(update={"status": status})
+    conn.execute("UPDATE remediations SET data = ? WHERE id = ?", (Remediation.model_validate(item.model_dump()).model_dump_json(), rid))
+    conn.commit()
+    audit(conn, "user", "remediation_status", {"id": rem_id, "status": status})
+
+
+def list_audit_rows(conn, limit: int = 500) -> list[dict]:
+    return [{"ts": ts, "actor": a, "event": e, "details": d}
+            for ts, a, e, d in conn.execute("SELECT ts, actor, event, details FROM audit_log ORDER BY id DESC LIMIT ?", (limit,))]
 
 
 # --- Audit ---

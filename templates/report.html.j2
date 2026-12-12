@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Custos report: {{ target }}</title>
+<style>
+  html { background: #fff; }
+  body { font: 14px/1.5 system-ui, sans-serif; max-width: 1100px; margin: 2rem auto; padding: 0 1rem; color: #1d1d1f; background: #fff; }
+  h1 { margin-bottom: 0; } h2 { margin-top: 2rem; border-bottom: 1px solid #ddd; padding-bottom: .25rem; }
+  .muted { color: #666; } .note { background: #fff8e1; border-left: 4px solid #f0b400; padding: .75rem 1rem; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; } th, td { border: 1px solid #ddd; padding: .35rem .5rem; text-align: left; vertical-align: top; }
+  th { background: #f5f5f7; } .Critical { color: #b00020; font-weight: 600; } .High { color: #c75000; font-weight: 600; }
+  .Medium { color: #8a6d00; } .Low { color: #2e7d32; } code { font-size: 12px; }
+</style>
+</head>
+<body>
+<h1>Custos assessment report: {{ target }}</h1>
+<p class="muted">Generated {{ generated }}{% if assessment %} · assessment {{ assessment }}{% endif %}</p>
+<p class="note"><strong>Disclaimer.</strong> {{ disclaimer }}</p>
+
+<h2>Executive summary</h2>
+<p>{{ summary.text }}</p>
+<p class="muted">{{ summary.source }}</p>
+
+<h2>Scope and checks</h2>
+<table>
+  <tr><th>Target</th><td>{{ profile.description }}<br>Endpoint: {{ profile.endpoint or "none" }} ({{ profile.style }}) · Code: {{ profile.code or "none" }} · Requirements: {{ profile.requirements or "none" }}<br>
+  Canary strings: {{ profile.canaries }} · Declared tools: {{ profile.tools | join(", ") or "none" }} · Header names: {{ profile["header names"] | join(", ") or "none" }}</td></tr>
+  {% for level, state in levels.items() %}<tr><th>{{ level }}</th><td>{{ state }}</td></tr>{% endfor %}
+  {% for tool, ver in tool_versions.items() %}<tr><th>{{ tool }}</th><td>{{ ver }}</td></tr>{% endfor %}
+</table>
+
+<h2>Governance classification</h2>
+{% if governance and governance.status == "complete" %}
+<p>EU AI Act (advisory): <strong>{{ governance.ai_act_class }}</strong>, because {{ governance.reason }}. Controls: {{ governance.ai_act_controls | join(", ") or "none" }}.</p>
+<p>DPDP: {% if governance.dpdp.applies %}applies, {{ governance.dpdp.status }}. Controls: {{ governance.dpdp.controls | join(", ") }}. {{ governance.dpdp.note }}{% else %}not applicable from the answers given.{% endif %}</p>
+{% else %}<p>Not run: intake questionnaire not completed.</p>{% endif %}
+
+<h2>Findings ({{ findings | length }})</h2>
+<table>
+  <tr><th>ID</th><th>Level</th><th>Finding</th><th>Risk</th><th>Residual</th><th>Status</th><th>Evidence</th><th>Controls</th></tr>
+  {% for f in findings %}
+  <tr><td><code>{{ f.id }}</code></td><td>{{ f.level }}</td><td>{{ f.title }}<br><span class="muted">{{ f.rules | join("; ") }}</span></td>
+      <td class="{{ f.band }}">{{ f.risk }} {{ f.band }}<br><span class="muted">L{{ f.likelihood }} × I{{ f.impact }}</span></td>
+      <td>{{ f.residual if f.residual is not none else "–" }}</td><td>{{ f.status }}</td><td>{{ f.evidence }}</td><td>{{ f.controls }}</td></tr>
+  {% endfor %}
+</table>
+
+<h2>Mapped controls by framework</h2>
+{% for fw, rows in mappings.items() %}
+<h3>{{ fw }}</h3>
+<table><tr><th>Control</th><th>Finding</th><th>Why</th></tr>
+{% for m in rows %}<tr><td>{{ m.control }}</td><td><code>{{ m.finding }}</code></td><td>{{ m.rationale }}</td></tr>{% endfor %}
+</table>
+{% endfor %}
+
+<h2>Remediation plan</h2>
+{% if remediation %}
+<table><tr><th>ID</th><th>Finding</th><th>Action</th><th>Priority</th><th>Owner</th><th>Due</th><th>Verification</th><th>Status</th></tr>
+{% for r in remediation %}<tr><td>{{ r.id }}</td><td><code>{{ r.finding_id }}</code></td><td>{{ r.action }}</td><td>{{ r.priority }}</td><td>{{ r.owner_role }}</td><td>{{ r.due_date or "–" }}</td><td>{{ r.verification_method }}</td><td>{{ r.status }}</td></tr>{% endfor %}
+</table>
+{% else %}<p>No remediation items yet.</p>{% endif %}
+
+<h2>Review history</h2>
+<table><tr><th>Finding</th><th>When</th><th>By</th><th>Status</th><th>Note</th><th>Evidence</th></tr>
+{% for f in findings %}{% for r in f.reviews %}<tr><td><code>{{ f.id }}</code></td><td>{{ r.ts }}</td><td>{{ r.actor }}</td><td>{{ r.status }}</td><td>{{ r.note }}</td><td>{{ r.evidence }}</td></tr>{% endfor %}{% endfor %}
+</table>
+
+<h2>Red-team transcripts (latest, redacted)</h2>
+<table><tr><th>Probe</th><th>Category</th><th>Verdict</th><th>Signals</th><th>Response (untrusted)</th></tr>
+{% for p in probes %}<tr><td>{{ p.id }}</td><td>{{ p.category }}</td><td>{{ p.verdict }}</td><td>{{ p.signals | join(", ") }}</td><td><code>{{ p.response }}</code></td></tr>{% endfor %}
+</table>
+
+<h2>Audit trail (excerpt)</h2>
+<table><tr><th>Time</th><th>Actor</th><th>Event</th><th>Details</th></tr>
+{% for a in audit %}<tr><td>{{ a.ts }}</td><td>{{ a.actor }}</td><td>{{ a.event }}</td><td><code>{{ a.details }}</code></td></tr>{% endfor %}
+</table>
+
+<h2>Limitations</h2>
+<ul>{% for l in limitations %}<li>{{ l }}</li>{% endfor %}</ul>
+<p class="note">{{ disclaimer }}</p>
+</body>
+</html>

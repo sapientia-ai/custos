@@ -1,7 +1,8 @@
-"""Custos control desk: Streamlit chat with Praetor, approval gate, target profiles, governance intake, findings and red-team transcripts."""
+"""Custos control desk: Streamlit chat with Praetor, approval gate, targets, governance intake, findings review, mappings, remediation, red team, reports and audit log."""
 import asyncio
 import json
 import uuid
+from pathlib import Path
 
 import pandas as pd
 import streamlit as st
@@ -12,7 +13,7 @@ import config
 import db
 import libra
 import mcp_server
-from schemas import TargetProfile
+from schemas import Review, Status, TargetProfile
 
 st.set_page_config(page_title="Custos", page_icon="🛡️", layout="wide")
 
@@ -58,6 +59,10 @@ with st.sidebar:
     st.write(f"**Endpoint:** {profile.endpoint or 'none'}")
     for check, state in profile.checks().items():
         st.caption(f"{'✅' if state == 'ready' else '⏸️'} {check}: {state}")
+    if last_run := db.latest_assessment(conn, target):
+        st.write(f"**Last assessment** {last_run.created_at:%d %b %H:%M}")
+        for level, state in last_run.levels.items():
+            st.caption(f"{'✅' if state == 'run' else '❌' if state.startswith('failed') else '⏸️'} {level}: {state}")
     st.caption(f"Thread {st.session_state.thread_id[:8]}")
     if st.button("Reset conversation"):
         st.session_state.thread_id = str(uuid.uuid4())
@@ -65,8 +70,8 @@ with st.sidebar:
         st.session_state.pending = None
         st.rerun()
 
-chat_tab, targets_tab, gov_tab, findings_tab, redteam_tab, report_tab = st.tabs(
-    ["Chat", "Targets", "Governance", "Findings", "Red team", "Report"])
+chat_tab, targets_tab, gov_tab, findings_tab, map_tab, rem_tab, redteam_tab, report_tab, audit_tab = st.tabs(
+    ["Chat", "Targets", "Governance", "Findings", "Mappings", "Remediation", "Red team", "Report", "Audit log"])
 
 # --- Chat ---
 with chat_tab:
@@ -171,11 +176,14 @@ with findings_tab:
         for f in findings:
             r = libra.score(f)
             rows.append({"id": f.id, "target": f.target, "level": f.level, "risk": r.score, "band": r.band, "L": r.likelihood, "I": r.impact,
+                         "residual": r.residual,
                          "title": f.title, "controls": ", ".join(f.control_ids), "evidence": f.evidence,
                          "severity": f.severity, "status": f.status.value, "tool": f.source_tool})
         df = pd.DataFrame(rows).sort_values("risk", ascending=False)
-        levels = st.multiselect("Level", sorted(df.level.unique()), default=sorted(df.level.unique()))
-        st.dataframe(df[df.level.isin(levels)], width="stretch", hide_index=True)
+        c1, c2 = st.columns(2)
+        levels = c1.multiselect("Level", sorted(df.level.unique()), default=sorted(df.level.unique()))
+        states = c2.multiselect("Status", sorted(df.status.unique()), default=sorted(df.status.unique()))
+        st.dataframe(df[df.level.isin(levels) & df.status.isin(states)], width="stretch", hide_index=True)
         pick = st.selectbox("Explain a finding", df.id)
         f = next(x for x in findings if x.id == pick)
         r = libra.score(f)
@@ -185,8 +193,54 @@ with findings_tab:
             st.caption("Upcoming DPDP obligations: " + ", ".join(r.upcoming))
         st.markdown("**Control mappings (Interpres, validated against the catalogue)**")
         st.dataframe(pd.DataFrame([m.model_dump() for m in f.mappings]), width="stretch", hide_index=True)
+        st.markdown(f"**Review** (current: {f.status.value})")
+        if f.reviews:
+            st.dataframe(pd.DataFrame([x.model_dump(mode="json") for x in f.reviews]), width="stretch", hide_index=True)
+        with st.form(f"review-{f.id}"):
+            new = st.selectbox("Set status", [x.value for x in Status], index=[x.value for x in Status].index(f.status.value))
+            note = st.text_input("Reviewer note (required for accepted or rejected)")
+            proof = st.text_input("Evidence of the fix (required for remediated)")
+            if st.form_submit_button("Save review"):
+                try:
+                    db.review(conn, f.id, Review(status=Status(new), note=note, evidence=proof))
+                    st.rerun()
+                except ValueError as e:
+                    st.error(f"Not saved: {e}")
+        if st.button("Create remediation item for this finding"):
+            out = mcp_server.create_remediation(f.id)
+            db.audit(conn, "user", "approved_remediation_from_ui", {"finding_id": f.id, "result": out["status"]})
+            (st.success if out["status"] == "created" else st.warning)(
+                f"Created {out['id']}: {out['action']}" if out["status"] == "created" else "A remediation for this finding already exists.")
     else:
         st.info(f"No findings for {target} yet. Ask Praetor to scan or red-team it.")
+
+# --- Mappings ---
+with map_tab:
+    mapped = [{"framework": m.framework, "control": m.control_id, "finding": f.id, "title": f.title, "rationale": m.rationale}
+              for f in db.list_findings(conn) if f.target == target for m in f.mappings]
+    if mapped:
+        mdf = pd.DataFrame(mapped)
+        fws = st.multiselect("Framework", sorted(mdf.framework.unique()), default=sorted(mdf.framework.unique()))
+        st.dataframe(mdf[mdf.framework.isin(fws)].sort_values(["framework", "control"]), width="stretch", hide_index=True)
+        st.caption("Mappings come from shared risk tags and are advisory; every control ID is checked against the catalogue.")
+    else:
+        st.info("No mapped findings for this target yet.")
+
+# --- Remediation ---
+with rem_tab:
+    ids = {f.id for f in db.list_findings(conn) if f.target == target}
+    items = [r for r in db.list_remediations(conn) if r["finding_id"] in ids]
+    if items:
+        st.dataframe(pd.DataFrame(items), width="stretch", hide_index=True)
+        c1, c2, c3 = st.columns(3)
+        rid = c1.selectbox("Item", [r["id"] for r in items])
+        state = c2.selectbox("Status", ["open", "in-progress", "done"])
+        if c3.button("Update"):
+            db.set_remediation_status(conn, rid, state)
+            st.rerun()
+        st.caption("Marking an item done does not lower risk. Residual risk drops only when the finding is reviewed as remediated with evidence, or a retest no longer reproduces it.")
+    else:
+        st.info("No remediation items yet. Create one from the Findings tab or ask Praetor ('create remediation for F-…').")
 
 # --- Red team ---
 with redteam_tab:
@@ -200,4 +254,17 @@ with redteam_tab:
 
 # --- Report ---
 with report_tab:
-    st.info("Report export arrives on Day 4.")
+    st.caption("Scriba writes HTML, CSV and JSON to reports/<target>/<timestamp>/. Secrets and personal data are masked. Advisory only.")
+    if st.button(f"Generate report for {target}", type="primary"):
+        st.session_state.report = mcp_server.generate_report(target)
+    rep = st.session_state.get("report")
+    if rep and rep["target"] == target:
+        c1, c2, c3 = st.columns(3)
+        for col, key, mime in ((c1, "html", "text/html"), (c2, "csv", "text/csv"), (c3, "json", "application/json")):
+            col.download_button(f"Download {key.upper()}", Path(rep[key]).read_bytes(), file_name=Path(rep[key]).name, mime=mime)
+        st.caption(rep["folder"])
+        st.components.v1.html(Path(rep["html"]).read_text(encoding="utf-8"), height=900, scrolling=True)
+
+# --- Audit log ---
+with audit_tab:
+    st.dataframe(pd.DataFrame(db.list_audit_rows(conn)), width="stretch", hide_index=True)

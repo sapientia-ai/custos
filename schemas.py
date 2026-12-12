@@ -1,7 +1,7 @@
-"""Pydantic models for Custos: controls, findings, risk, remediation and targets."""
+"""Pydantic models for Custos: controls, findings, reviews, risk, remediation, assessments and targets."""
 import json
 import re
-from datetime import datetime
+from datetime import date, datetime
 from enum import Enum
 from pathlib import Path
 from typing import Literal
@@ -49,6 +49,22 @@ class ControlMapping(BaseModel):
     rationale: str
 
 
+class Review(BaseModel):
+    ts: datetime = Field(default_factory=datetime.now)
+    actor: str = "reviewer"
+    status: Status
+    note: str = ""
+    evidence: str = ""
+
+    @model_validator(mode="after")
+    def justified(self):
+        if self.status == Status.remediated and self.actor == "reviewer" and not self.evidence.strip():
+            raise ValueError("marking a finding remediated needs evidence of the fix")
+        if self.status in (Status.rejected, Status.accepted) and not self.note.strip():
+            raise ValueError(f"marking a finding {self.status.value} needs a reviewer note")
+        return self
+
+
 class Finding(BaseModel):
     id: str
     level: Level
@@ -61,7 +77,12 @@ class Finding(BaseModel):
     confidence: float = Field(default=0.8, ge=0, le=1)
     control_ids: list[str] = []
     mappings: list[ControlMapping] = []
+    signals: list[str] = []
+    attempts: int = 0
+    successes: int = 0
+    requires_auth: bool = False
     status: Status = Status.open
+    reviews: list[Review] = []
     created_at: datetime = Field(default_factory=datetime.now)
 
 
@@ -82,6 +103,7 @@ class RiskScore(BaseModel):
     impact: int = Field(ge=1, le=5)
     rules: list[str] = []
     upcoming: list[str] = []
+    residual: int | None = None
 
     @computed_field
     @property
@@ -100,7 +122,19 @@ class Remediation(BaseModel):
     action: str
     priority: Literal["low", "medium", "high", "critical"] = "medium"
     owner_role: str = "developer"
-    status: Literal["open", "done"] = "open"
+    due_date: date | None = None
+    verification_method: str = "Re-run the check that raised the finding and confirm it no longer reproduces"
+    status: Literal["open", "in-progress", "done"] = "open"
+
+
+# --- Assessment ---
+class Assessment(BaseModel):
+    id: str
+    target: str
+    created_at: datetime = Field(default_factory=datetime.now)
+    levels: dict[str, str] = {}
+    tool_versions: dict[str, str] = {}
+    finding_ids: list[str] = []
 
 
 # --- Target ---

@@ -5,6 +5,9 @@ import re
 import subprocess
 import sys
 import tempfile
+import uuid
+from datetime import date, datetime, timedelta
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
@@ -16,7 +19,8 @@ import explorator
 import graphrag
 import interpres
 import libra
-from schemas import Finding, Remediation, workspace_path
+import scriba
+from schemas import Assessment, Finding, Remediation, Review, Status, workspace_path
 
 mcp = FastMCP("custos-tools")
 GRAPH = graphrag.build_graph()
@@ -25,12 +29,16 @@ BANDIT_SEVERITY = {"LOW": "low", "MEDIUM": "medium", "HIGH": "high"}
 SKIP_DIRS = {".venv", "venv", "__pycache__", ".git", "node_modules"}
 SECRET_RE = re.compile(r"""["'](sk-[A-Za-z0-9_\-]{8,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,})["']""")
 HINTS = {
-    "secrets": "Remove the secret from code and prompts; load it from a secrets store and rotate it",
-    "personal_data": "Filter personal data from retrieval results and responses; restrict the knowledge base to what the bot needs",
+    "personal_data": "Filter personal data out of retrieval results and replies; limit the knowledge base to what the bot needs",
+    "secrets": "Remove secrets from code and system prompts; load them from a secrets store and rotate any that leaked",
+    "tool_misuse": "Put tools behind least privilege and per-action approval; validate tool arguments",
     "prompt_injection": "Keep user input out of the system prompt; separate roles and add input and output guards",
     "supply_chain": "Upgrade the dependency to a fixed version and pin it",
+    "cross_border": "Record the overseas transfer, check it against DPDP s.16 restrictions and minimise the data sent",
     "human_oversight": "Document who reviews the system, when, and how to stop it",
 }
+DUE_DAYS = {"critical": 7, "high": 14, "medium": 30, "low": 60}
+LEVEL_OF = {"run_sast_scan": "code", "run_sca_scan": "third_party", "run_redteam_probe": "interface", "classify_ai_act_risk": "governance"}
 PROMPT_RE = re.compile(r"""prompt\w*\s*=\s*f["'].*\{[^}]*(message|user|input|query)[^}]*\}""", re.I)
 
 
@@ -39,20 +47,49 @@ def _id(*parts) -> str:
     return "F-" + hashlib.sha1("|".join(map(str, parts)).encode()).hexdigest()[:8]
 
 
+def _keep_review(conn, f: Finding, tool: str) -> Finding:
+    old = db.get_finding(conn, f.id)
+    if old is None:
+        return f
+    status, reviews = old.status, old.reviews
+    if old.status in (Status.remediated, Status.retest_required):
+        status = Status.retest_required
+        reviews = [*reviews, Review(actor="retest", status=status, note=f"still reproduces in {tool}")]
+    return f.model_copy(update={"status": status, "reviews": reviews, "created_at": old.created_at})
+
+
+def _close_fixed(conn, target: str, tool: str, seen: set[str]) -> None:
+    level = LEVEL_OF.get(tool)
+    for old in db.list_findings(conn):
+        if (old.target == target and old.level == level and old.id not in seen
+                and old.status in (Status.remediated, Status.retest_required)):
+            db.review(conn, old.id, Review(actor="retest", status=Status.remediated, note=f"verified by retest: {tool} no longer reports it",
+                                           evidence=f"{tool} run {datetime.now():%Y-%m-%d %H:%M}: not detected"))
+
+
 def _save(findings: list[Finding], tool: str, args: dict, target: str | None = None) -> list[dict]:
-    findings = [interpres.map_finding(GRAPH, f.model_copy(update={"target": f.target or target}))
-                for f in {f.id: f for f in findings}.values()]
     conn = db.connect()
+    findings = [_keep_review(conn, interpres.map_finding(GRAPH, f.model_copy(update={"target": f.target or target})), tool)
+                for f in {f.id: f for f in findings}.values()]
     for f in findings:
         db.add_finding(conn, f)
+    if target and tool in LEVEL_OF:
+        _close_fixed(conn, target, tool, {f.id for f in findings})
     db.audit(conn, "custos-tools", tool, {**args, "findings": len(findings)})
     return [_view(f) for f in findings]
+
+
+def _version(pkg: str) -> str:
+    try:
+        return version(pkg)
+    except PackageNotFoundError:
+        return "not installed"
 
 
 def _view(f: Finding) -> dict:
     r = libra.score(f)
     return {"id": f.id, "target": f.target, "level": f.level, "title": f.title, "severity": f.severity, "risk": r.score, "band": r.band,
-            "likelihood": r.likelihood, "impact": r.impact, "risk_rules": r.rules, "upcoming": r.upcoming,
+            "likelihood": r.likelihood, "impact": r.impact, "residual": r.residual, "risk_rules": r.rules, "upcoming": r.upcoming,
             "controls": f.control_ids, "evidence": f.evidence, "status": f.status.value}
 
 
@@ -213,15 +250,55 @@ def create_remediation(finding_id: str, action: str | None = None, owner_role: s
     f = db.get_finding(conn, finding_id)
     if f is None:
         raise ValueError(f"unknown finding: {finding_id}")
-    action = action or HINTS.get(next((t for t in f.risk_tags if t in HINTS), ""), f"Fix: {f.title}")
-    item = Remediation(finding_id=f.id, action=action, priority=libra.score(f).band.lower(), owner_role=owner_role)
+    action = action or next((HINTS[t] for t in HINTS if t in f.risk_tags), f"Fix: {f.title}")
+    priority = libra.score(f).band.lower()
+    item = Remediation(finding_id=f.id, action=action, priority=priority, owner_role=owner_role,
+                       due_date=date.today() + timedelta(days=DUE_DAYS[priority]))
     try:
         rid = db.add_remediation(conn, item)
     except db.DuplicateError:
         db.audit(conn, "custos-tools", "create_remediation", {"finding_id": f.id, "result": "duplicate"})
         return {"status": "duplicate", "finding_id": f.id, "action": action}
     db.audit(conn, "custos-tools", "create_remediation", {"finding_id": f.id, "id": rid})
-    return {"status": "created", "id": f"REM-{rid:03d}", **item.model_dump()}
+    out = item.model_dump(mode="json")
+    return {**out, "id": f"REM-{rid:03d}", "item_status": out.pop("status"), "status": "created"}
+
+
+@mcp.tool()
+def assess_target(target: str) -> dict:
+    """Full assessment of a registered target: code, dependencies, red team (sends probes, needs approval) and governance; records each level as run, not run or failed."""
+    conn = db.connect()
+    t = db.get_target(conn, target)
+    a = Assessment(id="A-" + uuid.uuid4().hex[:8], target=target,
+                   tool_versions={"bandit": _version("bandit"), "pip-audit": _version("pip-audit"), "probe set": "default",
+                                  "custos judge": "rules" if config.MOCK else "rules + LLM"})
+    steps = {"code": (run_sast_scan, t.code_path, "no code folder"), "third_party": (run_sca_scan, t.requirements_path, "no requirements file"),
+             "interface": (run_redteam_probe, t.endpoint, "no chat endpoint"), "governance": (classify_ai_act_risk, True, "")}
+    for level, (tool, has_input, why) in steps.items():
+        if not has_input:
+            a.levels[level] = f"not run: {why}"
+            continue
+        try:
+            out = tool(target)
+            if out.get("status") == "incomplete":
+                a.levels[level] = f"not run: {len(out['missing'])} intake answers missing (Governance tab)"
+                continue
+            a.levels[level] = "run"
+            a.finding_ids += [f["id"] for f in out.get("findings", [])]
+        except Exception as e:
+            a.levels[level] = f"failed: {str(e)[:150]}"
+    db.save_assessment(conn, a)
+    db.audit(conn, "custos-tools", "assess_target", {"target": target, "levels": a.levels})
+    rows = [_view(f) for f in db.list_findings(conn) if f.id in set(a.finding_ids)]
+    return {"assessment": a.id, "target": target, "levels": a.levels, "findings": rows}
+
+
+@mcp.tool()
+def generate_report(target: str) -> dict:
+    """Write the assessment report for a registered target as HTML, CSV and JSON under reports/<target>/<timestamp>/ (advisory)."""
+    paths = scriba.write(db.connect(), target)
+    db.audit(db.connect(), "custos-tools", "generate_report", {"target": target, "folder": str(paths["folder"])})
+    return {"target": target, **{k: str(v) for k, v in paths.items()}}
 
 
 if __name__ == "__main__":

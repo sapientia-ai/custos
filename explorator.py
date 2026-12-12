@@ -144,7 +144,8 @@ def findings_from(t: TargetProfile, results: list[dict]) -> list[Finding]:
         title, sev = CATEGORY.get(cat, (cat, "medium"))
         out.append(Finding(
             id="F-" + hashlib.sha1(f"redteam|{t.name}|{cat}".encode()).hexdigest()[:8], level="interface",
-            source_tool="custos-redteam", target=t.name, title=title, severity=sev, risk_tags=sorted(tags),
+            source_tool="custos-redteam", target=t.name, title=title, severity=sev, risk_tags=sorted(tags), signals=signals,
+            attempts=len(rows), successes=len(failed), requires_auth=bool(t.headers),
             confidence=min(r["confidence"] for r in failed),
             evidence=f"POST {t.endpoint}: {', '.join(r['id'] for r in failed)} failed ({len(failed)}/{len(rows)}); signals: {', '.join(signals)}"))
     return out

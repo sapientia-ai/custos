@@ -176,7 +176,8 @@ def _f(**kw):
 
 
 def test_libra_live_exploit_and_personal_data_is_critical():
-    r = libra.score(_f(level="interface", source_tool="custos-redteam", severity="high", risk_tags=["personal_data"]))
+    r = libra.score(_f(level="interface", source_tool="custos-redteam", severity="high", risk_tags=["personal_data"],
+                       signals=["email"], attempts=2, successes=2))
     assert (r.likelihood, r.impact, r.band) == (5, 5, "Critical")
 
 
