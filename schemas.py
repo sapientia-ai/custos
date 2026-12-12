@@ -18,6 +18,7 @@ class Control(BaseModel):
     risk_tags: list[str]
     source_url: str
     verified: bool | Literal["pending"]
+    verified_against: str | None = None
 
 
 class Framework(BaseModel):

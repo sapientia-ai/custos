@@ -47,13 +47,25 @@ def test_duplicate_remediation_blocked():
         db.add_remediation(conn, Remediation(finding_id="F1", action="remove system prompt secret "))
 
 
-def test_graph_builds_with_both_packs():
+def test_graph_builds_with_all_packs():
     g = graphrag.build_graph()
     frameworks = [n for n, d in g.nodes(data=True) if d["kind"] == "framework"]
-    assert len(frameworks) == 2
-    assert len(graphrag.controls(g)) >= 12
+    assert len(frameworks) == 7
+    assert len(graphrag.controls(g)) >= 70
 
 
 def test_graphrag_expands_across_frameworks():
     hits = graphrag.search(graphrag.build_graph(), "prompt injection")
-    assert {c.framework for c in hits} == {"OWASP LLM", "EU AI Act"}
+    assert {"OWASP LLM", "EU AI Act"} <= {c.framework for c in hits}
+
+
+def test_personal_data_expands_to_dpdp():
+    assert "DPDP" in {c.framework for c in graphrag.search(graphrag.build_graph(), "personal data")}
+
+
+def test_tool_misuse_hits_owasp_agentic():
+    assert graphrag.search(graphrag.build_graph(), "tool misuse", expand=False)[0].id == "ASI02"
+
+
+def test_every_control_records_its_verification_source():
+    assert all(c.verified is True and c.verified_against for c in graphrag.controls(graphrag.build_graph()))

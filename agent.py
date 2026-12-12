@@ -43,7 +43,7 @@ def route(text: str, target: str | None) -> tuple[str, dict] | str:
         level = next((l for l in ("code", "interface", "third_party", "governance") if l.replace("_", " ") in t), None)
         sev = next((s for s in ("critical", "high", "medium", "low") if s in t), None)
         return "lookup_findings", {k: v for k, v in {"level": level, "severity": sev}.items() if v}
-    if any(w in t for w in ("control", "framework", "regulation", "owasp", "ai act", "relate", "map")):
+    if any(w in t for w in ("control", "framework", "regulation", "owasp", "ai act", "relate", "map", "nist", "dpdp", "cert-in", "meity", "agentic")):
         return "framework_search", {"query": text, "k": 3}
     if any(w in t for w in ("depend", "librar", "requirement", "package", "supply chain")):
         return ("run_sca_scan", {"requirements_path": f"{target}/requirements.txt"}) if target else "Which target's requirements file should I check (e.g. vulnus)?"

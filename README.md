@@ -68,6 +68,7 @@ cd custos; .venv\Scripts\pytest -q
 
 - Day 1 (done): Vulnus target, schemas, SQLite, OWASP LLM and EU AI Act packs, GraphRAG retrieval, Streamlit skeleton, tests.
 - Day 2 (done): Praetor LangGraph agent, MCP tool server, code and dependency scans, LangSmith tracing, checkpointed memory.
+- Framework packs: OWASP LLM Top 10 2025 (LLM01-08), OWASP Agentic Top 10 2026, NIST AI RMF 1.0 + GenAI Profile, EU AI Act, DPDP Act 2023 + Rules 2025, MeitY AI Governance Guidelines, CERT-In AI Security Auditing Guidelines + AIBOM. Every control is checked against the official source document.
 - Day 3: red-team probes with authorization, governance intake, mapping, risk scoring.
 - Day 4: remediation, review tabs, report export.
 - Day 5: failure tests, diagram, demo, submission.
