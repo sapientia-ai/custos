@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-os.environ["CUSTOS_MOCK"] = "1"  # unit tests never call a real LLM; tests/test_llm.py opts in
+os.environ["CUSTOS_MOCK"] = "1"  # unit tests never call a real LLM; tests/test_llm.py opts in per call
 
 import config
 

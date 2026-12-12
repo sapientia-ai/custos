@@ -50,7 +50,16 @@ def handle(call):
 with st.sidebar:
     st.title("Custos")
     st.caption("AI governance & red-team assurance")
-    st.write(f"**Mode:** {'Mock (rule-based router)' if config.MOCK else 'LLM · ' + config.MODEL_NAME}")
+    options = list(config.PROVIDERS)
+    provider = st.selectbox("Model", options, index=options.index(config.PROVIDER), key="provider",
+                            format_func=lambda p: config.PROVIDERS[p] + (" (needs OPENAI_API_KEY)" if config.unavailable(p) else ""),
+                            help="Applies from the next message; the conversation is kept.")
+    if reason := config.unavailable(provider):
+        st.warning(f"OpenAI is not available: {reason}. Using {config.model_label(config.PROVIDER)}.")
+        provider = config.PROVIDER
+    elif provider == "openai":
+        st.caption("GPT-4o is a paid API: prompts, tool results and target responses (redacted) are sent to OpenAI.")
+    st.write(f"**Active:** {config.model_label(provider)}")
     st.write(f"**LangSmith tracing:** {'On' if config.TRACING else 'Off'}")
     names = [t.name for t in db.list_targets(conn)]
     target = st.selectbox("Target", names, key="target")
@@ -87,14 +96,14 @@ with chat_tab:
             yes, no = st.columns(2)
             if yes.button("Approve", type="primary"):
                 st.session_state.messages.append({"role": "user", "content": "Approved."})
-                handle(agent.resume_turn(st.session_state.thread_id, True))
+                handle(agent.resume_turn(st.session_state.thread_id, True, provider=provider))
             if no.button("Reject"):
                 st.session_state.messages.append({"role": "user", "content": "Rejected."})
-                handle(agent.resume_turn(st.session_state.thread_id, False))
+                handle(agent.resume_turn(st.session_state.thread_id, False, provider=provider))
     if prompt := st.chat_input(f"Ask Praetor, e.g. 'Red team {target}'", disabled=bool(st.session_state.pending)):
         st.session_state.messages.append({"role": "user", "content": prompt})
         db.audit(conn, config.ACTOR, "chat", {"thread": st.session_state.thread_id, "message": prompt})
-        handle(agent.run_turn(prompt, st.session_state.thread_id))
+        handle(agent.run_turn(prompt, st.session_state.thread_id, provider=provider))
 
 # --- Targets ---
 with targets_tab:

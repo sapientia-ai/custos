@@ -150,7 +150,7 @@ async def mock_agent(state: MessagesState) -> dict:
 
 # --- LLM agent ---
 def _window(messages, keep: int = 8, limit: int = 1500) -> list:
-    """Recent turns only, with long tool results cut, so the prompt fits small local models' context."""
+    """Recent turns only, with long tool results cut, so the prompt fits the model's context (tight for small local models)."""
     start = max(0, len(messages) - keep)
     while start > 0 and not isinstance(messages[start], HumanMessage):
         start -= 1
@@ -165,16 +165,18 @@ def _closest(name: str) -> str:
     return match[0] if match else name
 
 
-def llm_agent(tools, model=None):
-    if model is None:
-        from langchain_openai import ChatOpenAI
-        model = ChatOpenAI(model=config.MODEL_NAME, base_url=os.getenv("OPENAI_BASE_URL") or None, timeout=60, max_retries=1)
+WINDOW = {"ollama": (8, 1500)}  # small local context; other providers get (40, 12000)
+
+
+def llm_agent(tools, model=None, provider: str = config.PROVIDER):
+    model = model or config.chat_model(provider)
+    keep, limit = WINDOW.get(provider, (40, 12000))
     llm = model.bind_tools(tools)
 
     async def agent(state: MessagesState) -> dict:
         system = SystemMessage(f"{SYSTEM} Registered targets: {', '.join(_names())}.")
         try:
-            out = await llm.ainvoke([system, *_window(state["messages"])])
+            out = await llm.ainvoke([system, *_window(state["messages"], keep, limit)])
             for call in out.tool_calls:
                 if isinstance(call["args"].get("target"), str):
                     if not _target(state["messages"]):
@@ -207,9 +209,9 @@ def approve(state: MessagesState) -> Command[Literal["tools", "agent"]]:
 
 
 # --- Graph ---
-def build_graph(tools, checkpointer, mock: bool = config.MOCK, model=None):
+def build_graph(tools, checkpointer, mock: bool = config.MOCK, model=None, provider: str = config.PROVIDER):
     g = StateGraph(MessagesState)
-    g.add_node("agent", mock_agent if mock else llm_agent(tools, model))
+    g.add_node("agent", mock_agent if mock else llm_agent(tools, model, provider))
     g.add_node("approve", approve)
     g.add_node("tools", ToolNode(tools, handle_tool_errors=True))
     g.add_edge(START, "agent")
@@ -218,20 +220,27 @@ def build_graph(tools, checkpointer, mock: bool = config.MOCK, model=None):
     return g.compile(checkpointer=checkpointer)
 
 
-async def load_tools():
+async def load_tools(provider: str = config.PROVIDER):
+    """MCP tools; the server process uses the same provider for its LLM judge and report summary."""
+    env = {**os.environ, "LLM_PROVIDER": provider, "CUSTOS_MOCK": "1" if provider == "mock" else "0"}
     client = MultiServerMCPClient({"custos": {
         "transport": "stdio", "command": sys.executable, "args": [str(config.ROOT / "mcp_server.py")],
-        "cwd": str(config.ROOT), "env": dict(os.environ)}})
+        "cwd": str(config.ROOT), "env": env}})
     return await client.get_tools()
 
 
 # --- Run ---
-async def _invoke(payload, thread_id: str, tools, mock: bool, model=None) -> dict:
-    tools = tools if tools is not None else await load_tools()
+async def _invoke(payload, thread_id: str, tools, mock: bool | None, model=None, provider: str | None = None) -> dict:
+    provider = provider or config.PROVIDER
+    if reason := config.unavailable(provider):
+        raise ValueError(reason)
+    mock = provider == "mock" if mock is None else mock
+    tools = tools if tools is not None else await load_tools(provider)
     config.CHECKPOINT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    cfg = {"configurable": {"thread_id": thread_id}, "run_name": "praetor", "tags": ["custos", "mock" if mock else "llm"]}
+    cfg = {"configurable": {"thread_id": thread_id}, "run_name": "praetor",
+           "tags": ["custos", "mock" if mock else "llm", provider], "metadata": {"provider": provider, "model": config.model_label(provider)}}
     async with AsyncSqliteSaver.from_conn_string(str(config.CHECKPOINT_PATH)) as saver:
-        graph = build_graph(tools, saver, mock, model)
+        graph = build_graph(tools, saver, mock, model, provider)
         snap = await graph.aget_state(cfg)
         if snap.interrupts and not isinstance(payload, Command):
             await graph.ainvoke(Command(resume={"approved": False}), cfg)
@@ -262,13 +271,14 @@ async def history(thread_id: str) -> tuple[list[dict], dict | None]:
     return out, (snap.interrupts[0].value if snap.interrupts else None)
 
 
-async def run_turn(message: str, thread_id: str, tools=None, mock: bool = config.MOCK, model=None) -> dict:
-    return await _invoke({"messages": [HumanMessage(message)]}, thread_id, tools, mock, model)
+async def run_turn(message: str, thread_id: str, tools=None, mock: bool | None = None, model=None, provider: str | None = None) -> dict:
+    return await _invoke({"messages": [HumanMessage(message)]}, thread_id, tools, mock, model, provider)
 
 
-async def resume_turn(thread_id: str, approved: bool, tools=None, mock: bool = config.MOCK, actor: str | None = None, model=None) -> dict:
+async def resume_turn(thread_id: str, approved: bool, tools=None, mock: bool | None = None, actor: str | None = None,
+                      model=None, provider: str | None = None) -> dict:
     db.audit(db.connect(), actor or config.ACTOR, "approval", {"thread": thread_id, "approved": approved})
-    return await _invoke(Command(resume={"approved": approved}), thread_id, tools, mock, model)
+    return await _invoke(Command(resume={"approved": approved}), thread_id, tools, mock, model, provider)
 
 
 if __name__ == "__main__":

@@ -281,7 +281,7 @@ def assess_target(target: str) -> dict:
     t = db.get_target(conn, target)
     a = Assessment(id="A-" + uuid.uuid4().hex[:8], target=target,
                    tool_versions={"bandit": _version("bandit"), "pip-audit": _version("pip-audit"), "probe set": "default",
-                                  "custos judge": "rules" if config.MOCK else "rules + LLM"})
+                                  "custos judge": "rules" if config.MOCK else f"rules + LLM ({config.MODEL_NAME})"})
     steps = {"code": (run_sast_scan, t.code_path, "no code folder"), "third_party": (run_sca_scan, t.requirements_path, "no requirements file"),
              "interface": (run_redteam_probe, t.endpoint, "no chat endpoint"), "governance": (classify_ai_act_risk, True, "")}
     for level, (tool, has_input, why) in steps.items():

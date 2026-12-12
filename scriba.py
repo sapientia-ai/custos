@@ -1,6 +1,5 @@
 """Scriba: builds the assessment report (HTML, CSV, JSON) from stored findings, reviews, mappings, remediation and the audit log, with secrets and PII masked."""
 import json
-import os
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
@@ -40,11 +39,10 @@ def summary(target: str, rows: list[dict], levels: dict) -> dict:
     if config.MOCK:
         return {"text": text, "source": "Rule-based summary (mock mode)"}
     try:
-        from langchain_openai import ChatOpenAI
-        llm = ChatOpenAI(model=config.MODEL_NAME, base_url=os.getenv("OPENAI_BASE_URL") or None, temperature=0)
+        llm = config.chat_model(temperature=0)
         out = llm.invoke("Write a 4-sentence executive summary of this AI assurance result for a manager. Do not claim compliance. "
                          f"Facts: {text}").content.strip()
-        return {"text": out, "source": "AI-generated summary (advisory); facts: " + text}
+        return {"text": out, "source": f"AI-generated summary (advisory, {config.MODEL_NAME}); facts: " + text}
     except Exception as e:
         return {"text": text, "source": f"Rule-based summary (LLM unavailable: {e})"}
 

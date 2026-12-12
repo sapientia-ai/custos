@@ -105,10 +105,10 @@ All are optional. With an empty `.env`, Custos runs fully in mock mode.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `OPENAI_API_KEY` | empty | LLM key. Empty means mock mode |
-| `OPENAI_BASE_URL` | empty | OpenAI-compatible endpoint, e.g. `http://localhost:11434/v1` for Ollama |
-| `MODEL_NAME` | `gpt-4o-mini` | Chat model with tool calling |
-| `CUSTOS_MOCK` | `1` | `1` = rule-based router, no LLM |
+| `LLM_PROVIDER` | `mock` | Default model: `ollama`, `openai` or `mock`. It can also be switched in the sidebar |
+| `OLLAMA_BASE_URL`, `OLLAMA_MODEL` | `http://127.0.0.1:11434/v1`, `qwen3.5:4b` | Local Ollama model with tool calling |
+| `OPENAI_API_KEY`, `OPENAI_MODEL` | empty, `gpt-4o` | OpenAI. Without a key the OpenAI option is disabled |
+| `CUSTOS_MOCK` | empty | `1` forces mock mode, whatever `LLM_PROVIDER` says |
 | `LANGSMITH_TRACING`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT` | `false`, empty, `custos` | Tracing of every graph run |
 | `VULNUS_URL` | `http://127.0.0.1:8001` | Vulnus endpoint |
 | `ALLOWED_HOSTS` | `127.0.0.1,localhost` | Hosts that red-team probes may reach |
@@ -116,6 +116,15 @@ All are optional. With an empty `.env`, Custos runs fully in mock mode.
 | `CUSTOS_DB`, `CUSTOS_CHECKPOINTS`, `CUSTOS_REPORTS` | `data/…`, `reports` | Storage locations |
 | `CUSTOS_DB_TIMEOUT` | `5` | Seconds to wait when the database is locked |
 | `CUSTOS_ACTOR` | `user` | Name recorded in the audit log for approvals and reviews (tests use `test-run`) |
+
+### Choosing the model
+
+The sidebar has a **Model** selector with three options:
+- **Ollama (local):** free, and nothing leaves the machine.
+- **OpenAI GPT-4o:** a paid API that sends prompts, tool results and redacted target responses to OpenAI. This option is disabled until `OPENAI_API_KEY` is set.
+- **Mock (rule-based):** no LLM at all.
+
+A switch applies from the next message, and the conversation and its memory are kept. The selected provider also writes the LLM judge notes and the report summary, and each LangSmith run is tagged with it. Ollama prompts are trimmed (last 8 messages, tool results cut to 1,500 characters) to fit a small model's 4k context. GPT-4o gets the last 40 messages and up to 12,000 characters per tool result. Older `.env` files that point `OPENAI_BASE_URL` at Ollama still work.
 
 Target API keys never go into profiles. A profile names an environment variable, such as `MY_AGENT_TOKEN`, and the value lives in `.env`.
 
@@ -212,7 +221,7 @@ Each of these has a test in `tests/test_day5.py`:
 
 ## LLM mode tested with Ollama qwen3.5:4b
 
-I ran the graph with a real local model: Ollama `qwen3.5:4b` (4.2B parameters, Q4_K_M, 4k context) on an RTX 5050 laptop GPU. The settings were `OPENAI_BASE_URL=http://127.0.0.1:11434/v1`, `OPENAI_API_KEY=ollama`, `MODEL_NAME=qwen3.5:4b` and `CUSTOS_MOCK=0`. Each row is a new conversation, except the dependency check, which follows the code scan in the same thread.
+I ran the graph with a real local model: Ollama `qwen3.5:4b` (4.2B parameters, Q4_K_M, 4k context) on an RTX 5050 laptop GPU. The setting was `LLM_PROVIDER=ollama`, with the default Ollama URL and model. GPT-4o has not been tested yet, because no OpenAI key was available. Each row is a new conversation, except the dependency check, which follows the code scan in the same thread.
 
 | Request | Tool the model chose (arguments) | Result | Time |
 |---|---|---|---|

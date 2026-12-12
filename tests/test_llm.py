@@ -34,7 +34,7 @@ def temp_db(tmp_path, monkeypatch):
     ("red team vulnus", "run_redteam_probe", {"target": "vulnus"}),
 ])
 def test_llm_picks_tool(message, tool, args):
-    out = asyncio.run(agent.run_turn(message, f"llm-{message[:10]}", mock=False))
+    out = asyncio.run(agent.run_turn(message, f"llm-{message[:10]}", provider="ollama"))
     first = out["steps"][0] if out["steps"] else {"tool": None, "args": {}}
     assert "LLM unavailable" not in out["reply"]
     assert first["tool"] == tool and all(first["args"].get(k) == v for k, v in args.items())

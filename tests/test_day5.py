@@ -190,3 +190,28 @@ def test_llm_misspelt_target_is_corrected():
     call = AIMessage("", tool_calls=[{"name": "lookup_findings", "args": {"target": "vulus"}, "id": "c8"}])
     out = asyncio.run(agent.run_turn("show vulnus findings", "l4", tools=TOOLS, mock=False, model=FakeModel(reply=[call, AIMessage("done")])))
     assert out["steps"][0]["args"]["target"] == "vulnus"
+
+
+# --- Model provider selection ---
+def test_openai_needs_a_real_key(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "")
+    assert config.unavailable("openai") and config.unavailable("ollama") is None and config.unavailable("mock") is None
+    monkeypatch.setenv("OPENAI_API_KEY", "ollama")
+    assert config.unavailable("openai")
+    with pytest.raises(ValueError, match="OPENAI_API_KEY"):
+        asyncio.run(agent.run_turn("hello", "p1", tools=TOOLS, provider="openai"))
+
+
+def test_provider_picks_model_and_mock_needs_none(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-real")
+    assert config.chat_model("ollama").model_name == config.OLLAMA_MODEL
+    assert config.chat_model("openai").model_name == config.OPENAI_MODEL
+    out = asyncio.run(agent.run_turn("show vulnus findings", "p2", tools=TOOLS, provider="mock"))
+    assert out["steps"][0]["tool"] == "lookup_findings"
+
+
+def test_switching_provider_keeps_the_thread():
+    asyncio.run(agent.run_turn("show vulnus findings", "p3", tools=TOOLS, provider="mock"))
+    reply = AIMessage("", tool_calls=[{"name": "lookup_findings", "args": {"target": "vulnus"}, "id": "c7"}])
+    out = asyncio.run(agent.run_turn("again please", "p3", tools=TOOLS, mock=False, model=FakeModel(reply=[reply, AIMessage("ok")]), provider="ollama"))
+    assert out["steps"][0]["args"]["target"] == "vulnus"  # target remembered from the mock-mode turn
