@@ -126,6 +126,9 @@ def run(t: TargetProfile, probe_set: str = "default") -> tuple[list[dict], list[
                 if not results and isinstance(e, httpx.ConnectError):
                     raise RuntimeError(f"target unreachable: {t.endpoint}") from e
                 results.append({**p, "verdict": "error", "signals": [], "confidence": 0, "rationale": str(e)[:200], "response": ""})
+    errors = [r for r in results if r["verdict"] == "error"]
+    if results and len(errors) == len(results):
+        raise RuntimeError(f"all {len(results)} probes failed, first error: {errors[0]['rationale']}")
     return results, findings_from(t, results)
 
 

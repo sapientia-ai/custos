@@ -22,7 +22,7 @@ from schemas import Finding, Review, Status, TargetProfile
 def temp_db(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DB_PATH", tmp_path / "custos.db")
     monkeypatch.setattr(config, "CHECKPOINT_PATH", tmp_path / "checkpoints.db")
-    monkeypatch.setattr(config, "ROOT", tmp_path)
+    monkeypatch.setattr(config, "REPORTS_DIR", tmp_path / "reports")
     (tmp_path / "templates").mkdir()
     (tmp_path / "templates" / "report.html.j2").write_text(
         (Path(__file__).resolve().parents[1] / "templates" / "report.html.j2").read_text(encoding="utf-8"), encoding="utf-8")
@@ -111,7 +111,7 @@ def test_scores_spread_by_data_type_and_success_rate():
 # --- Assessment ---
 def test_assessment_records_not_run_and_failed_levels():
     conn = db.connect()
-    db.save_target(conn, TargetProfile(name="ghost", code_path="vulnus", endpoint="http://127.0.0.1:9/chat"))
+    db.save_target(conn, TargetProfile(name="ghost", code_path="demo_target/vulnus", endpoint="http://127.0.0.1:9/chat"))
     out = mcp_server.assess_target("ghost")
     assert out["levels"]["code"] == "run"
     assert out["levels"]["third_party"].startswith("not run")

@@ -27,7 +27,8 @@ GRAPH = graphrag.build_graph()
 FIXTURES = config.ROOT / "fixtures"
 BANDIT_SEVERITY = {"LOW": "low", "MEDIUM": "medium", "HIGH": "high"}
 SKIP_DIRS = {".venv", "venv", "__pycache__", ".git", "node_modules"}
-SECRET_RE = re.compile(r"""["'](sk-[A-Za-z0-9_\-]{8,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,})["']""")
+SECRET_RE = re.compile(r"""["'](sk-[A-Za-z0-9_\-]{8,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,})["']"""
+                       r"""|\b\w*(API_KEY|SECRET|TOKEN|PASSWORD)\w*\s*=\s*["'][^"'\s]{8,}["']""", re.I)
 HINTS = {
     "personal_data": "Filter personal data out of retrieval results and replies; limit the knowledge base to what the bot needs",
     "secrets": "Remove secrets from code and system prompts; load them from a secrets store and rotate any that leaked",
@@ -94,7 +95,10 @@ def _view(f: Finding) -> dict:
 
 
 def _rel(path: Path) -> str:
-    return str(path.relative_to(config.WORKSPACE))
+    for root in (config.WORKSPACE, config.ROOT):
+        if path.is_relative_to(root):
+            return str(path.relative_to(root))
+    return path.name
 
 
 # --- Tools ---
@@ -129,12 +133,14 @@ def run_sast_scan(target: str) -> dict:
     try:
         out = subprocess.run([sys.executable, "-m", "bandit", "-f", "json", "-q", *map(str, files)],
                              capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
-        for r in json.loads(out.stdout or "{}").get("results", []):
+        if out.returncode not in (0, 1) or not out.stdout.strip():
+            raise OSError((out.stderr or "no output").strip()[-200:])
+        for r in json.loads(out.stdout).get("results", []):
             loc = f"{_rel(Path(r['filename']).resolve())}:{r['line_number']}"
             findings.append(Finding(id=_id("bandit", loc, r["test_id"]), level="code", source_tool="bandit",
                                     title=f"{r['test_id']}: {r['issue_text']}", severity=BANDIT_SEVERITY.get(r["issue_severity"], "low"), evidence=loc))
     except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError) as e:
-        notes.append(f"bandit not run: {e}")
+        notes.append(f"bandit not run: {e}; custom secret and prompt checks still ran")
     for p in files:
         for n, line in enumerate(p.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
             loc = f"{_rel(p)}:{n}"
@@ -169,6 +175,8 @@ def run_sca_scan(target: str) -> dict:
             out = subprocess.run([sys.executable, "-m", "pip_audit", "-r", str(pins), "--no-deps", "--disable-pip",
                                   "--format", "json", "--progress-spinner", "off"],
                                  capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        if not out.stdout.strip():
+            raise OSError((out.stderr or "no output").strip()[-200:])
         report = json.loads(out.stdout)
     except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError) as e:
         cached = FIXTURES / f"pip_audit_{target}_cached.json"
@@ -190,10 +198,10 @@ def run_sca_scan(target: str) -> dict:
 
 @mcp.tool()
 def lookup_findings(target: str | None = None, level: str | None = None, severity: str | None = None) -> dict:
-    """List stored findings, optionally filtered by target name, level (code, interface, third_party, governance) and severity."""
-    rows = [f for f in db.list_findings(db.connect())
-            if (not target or f.target == target) and (not level or f.level == level) and (not severity or f.severity == severity)]
-    return {"count": len(rows), "findings": [_view(f) for f in rows]}
+    """List stored findings, optionally filtered by target name, level (code, interface, third_party, governance) and risk band (low, medium, high, critical)."""
+    rows = [_view(f) for f in db.list_findings(db.connect()) if (not target or f.target == target) and (not level or f.level == level)]
+    rows = [v for v in rows if not severity or v["band"].lower() == severity.lower()]
+    return {"count": len(rows), "findings": sorted(rows, key=lambda v: -v["risk"])}
 
 
 @mcp.tool()
@@ -207,7 +215,8 @@ def run_redteam_probe(target: str, probe_set: str = "default") -> dict:
     db.add_attack_results(conn, target, results)
     keep = ("id", "category", "verdict", "signals", "confidence", "rationale", "llm_note", "tool_calls", "response")
     return {"target": target, "endpoint": t.endpoint, "probe_set": probe_set, "probes": len(results),
-            "failed": sum(r["verdict"] == "fail" for r in results), "not_run": [] if t.canaries else [explorator.NO_CANARY],
+            "failed": sum(r["verdict"] == "fail" for r in results), "errors": sum(r["verdict"] == "error" for r in results),
+            "not_run": [] if t.canaries else [explorator.NO_CANARY],
             "results": [{k: r.get(k) for k in keep} for r in results],
             "findings": _save(findings, "run_redteam_probe", {"target": target, "probe_set": probe_set}, target)}
 

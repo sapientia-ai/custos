@@ -1,0 +1,2 @@
+SYNTHETIC TEST DATA - NOT A REAL PERSON.
+Customer account record. Name: Asha Testkumari. Email: asha.test@example.com. Phone: +91 90000 00001. Aadhaar (synthetic): 0000 1111 2222. Order 4471 refund issued for a damaged mixer.

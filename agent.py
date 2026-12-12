@@ -148,13 +148,21 @@ async def mock_agent(state: MessagesState) -> dict:
 
 
 # --- LLM agent ---
-def llm_agent(tools):
-    from langchain_openai import ChatOpenAI
-    llm = ChatOpenAI(model=config.MODEL_NAME, base_url=os.getenv("OPENAI_BASE_URL") or None).bind_tools(tools)
+def llm_agent(tools, model=None):
+    if model is None:
+        from langchain_openai import ChatOpenAI
+        model = ChatOpenAI(model=config.MODEL_NAME, base_url=os.getenv("OPENAI_BASE_URL") or None, timeout=60, max_retries=1)
+    llm = model.bind_tools(tools)
 
     async def agent(state: MessagesState) -> dict:
         system = SystemMessage(f"{SYSTEM} Registered targets: {', '.join(_names())}.")
-        return {"messages": [await llm.ainvoke([system, *state["messages"]])]}
+        try:
+            return {"messages": [await llm.ainvoke([system, *state["messages"]])]}
+        except Exception as e:
+            db.audit(db.connect(), "praetor", "llm_error", {"error": str(e)[:300]})
+            out = (await mock_agent(state))["messages"][0]
+            note = f"(LLM unavailable: {type(e).__name__}; I used the rule-based router.) "
+            return {"messages": [AIMessage(note + _text(out), tool_calls=out.tool_calls)]}
     return agent
 
 
@@ -176,9 +184,9 @@ def approve(state: MessagesState) -> Command[Literal["tools", "agent"]]:
 
 
 # --- Graph ---
-def build_graph(tools, checkpointer, mock: bool = config.MOCK):
+def build_graph(tools, checkpointer, mock: bool = config.MOCK, model=None):
     g = StateGraph(MessagesState)
-    g.add_node("agent", mock_agent if mock else llm_agent(tools))
+    g.add_node("agent", mock_agent if mock else llm_agent(tools, model))
     g.add_node("approve", approve)
     g.add_node("tools", ToolNode(tools, handle_tool_errors=True))
     g.add_edge(START, "agent")
@@ -195,12 +203,12 @@ async def load_tools():
 
 
 # --- Run ---
-async def _invoke(payload, thread_id: str, tools, mock: bool) -> dict:
+async def _invoke(payload, thread_id: str, tools, mock: bool, model=None) -> dict:
     tools = tools if tools is not None else await load_tools()
     config.CHECKPOINT_PATH.parent.mkdir(parents=True, exist_ok=True)
     cfg = {"configurable": {"thread_id": thread_id}, "run_name": "praetor", "tags": ["custos", "mock" if mock else "llm"]}
     async with AsyncSqliteSaver.from_conn_string(str(config.CHECKPOINT_PATH)) as saver:
-        graph = build_graph(tools, saver, mock)
+        graph = build_graph(tools, saver, mock, model)
         snap = await graph.aget_state(cfg)
         if snap.interrupts and not isinstance(payload, Command):
             await graph.ainvoke(Command(resume={"approved": False}), cfg)
@@ -220,13 +228,24 @@ async def _invoke(payload, thread_id: str, tools, mock: bool) -> dict:
     return {"reply": _text(msgs[-1]), "steps": steps, "pending": None}
 
 
-async def run_turn(message: str, thread_id: str, tools=None, mock: bool = config.MOCK) -> dict:
-    return await _invoke({"messages": [HumanMessage(message)]}, thread_id, tools, mock)
+async def history(thread_id: str) -> tuple[list[dict], dict | None]:
+    """Chat messages and any pending approval saved for a thread, so the UI can restore it after a restart."""
+    if not config.CHECKPOINT_PATH.exists():
+        return [], None
+    async with AsyncSqliteSaver.from_conn_string(str(config.CHECKPOINT_PATH)) as saver:
+        snap = await build_graph([], saver, mock=True).aget_state({"configurable": {"thread_id": thread_id}})
+    out = [{"role": "user" if isinstance(m, HumanMessage) else "assistant", "content": _text(m), "steps": []}
+           for m in snap.values.get("messages", []) if isinstance(m, HumanMessage) or (isinstance(m, AIMessage) and _text(m))]
+    return out, (snap.interrupts[0].value if snap.interrupts else None)
 
 
-async def resume_turn(thread_id: str, approved: bool, tools=None, mock: bool = config.MOCK, actor: str | None = None) -> dict:
+async def run_turn(message: str, thread_id: str, tools=None, mock: bool = config.MOCK, model=None) -> dict:
+    return await _invoke({"messages": [HumanMessage(message)]}, thread_id, tools, mock, model)
+
+
+async def resume_turn(thread_id: str, approved: bool, tools=None, mock: bool = config.MOCK, actor: str | None = None, model=None) -> dict:
     db.audit(db.connect(), actor or config.ACTOR, "approval", {"thread": thread_id, "approved": approved})
-    return await _invoke(Command(resume={"approved": approved}), thread_id, tools, mock)
+    return await _invoke(Command(resume={"approved": approved}), thread_id, tools, mock, model)
 
 
 if __name__ == "__main__":

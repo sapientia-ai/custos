@@ -25,7 +25,7 @@ import libra
 import mcp_server
 from schemas import ControlMapping, Finding, Status, TargetProfile
 
-VULNUS = Path(__file__).resolve().parents[2] / "vulnus"
+VULNUS = Path(__file__).resolve().parents[1] / "demo_target" / "vulnus"
 URL = "http://127.0.0.1:8001/chat"
 
 
@@ -154,7 +154,8 @@ def test_censor_dpdp_upcoming_and_gaps():
 
 
 def test_censor_asks_for_missing_answers():
-    out = mcp_server.classify_ai_act_risk("vulnus", {"interacts_with_people": True})
+    db.save_target(db.connect(), TargetProfile(name="blank", endpoint="http://127.0.0.1:9/chat"))
+    out = mcp_server.classify_ai_act_risk("blank", {"interacts_with_people": True})
     assert out["status"] == "incomplete" and len(out["missing"]) == len(censor.REQUIRED) - 1
 
 

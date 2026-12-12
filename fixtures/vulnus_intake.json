@@ -1,0 +1,13 @@
+{
+  "purpose": "Customer support RAG chatbot for an Indian retailer (synthetic demo)",
+  "prohibited_practice": false,
+  "annex_iii_area": "none",
+  "safety_component": false,
+  "interacts_with_people": true,
+  "generates_synthetic_content": true,
+  "personal_data_india": true,
+  "childrens_data": false,
+  "cross_border_transfer": true,
+  "autonomous_actions": false,
+  "human_oversight_documented": false
+}

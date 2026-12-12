@@ -36,7 +36,7 @@ def summary(target: str, rows: list[dict], levels: dict) -> dict:
     top = sorted(rows, key=lambda r: -r["risk"])[:3]
     text = (f"{len(rows)} finding(s) for {target}: " + ", ".join(f"{bands[b]} {b}" for b in ("Critical", "High", "Medium", "Low") if bands[b])
             + ". Highest: " + "; ".join(f"{r['title']} ({r['risk']})" for r in top) + ". "
-            + f"Not run or failed: {', '.join(f'{k} ({v})' for k, v in levels.items() if v != 'run') or 'none'}.")
+            + f"Not run or failed: {', '.join(f'{k} ({v})' for k, v in levels.items() if v not in ('run', 'ready')) or 'none'}.")
     if config.MOCK:
         return {"text": text, "source": "Rule-based summary (mock mode)"}
     try:
@@ -86,7 +86,7 @@ def build(conn, target: str) -> dict:
 # --- Write ---
 def write(conn, target: str) -> dict:
     data = build(conn, target)
-    folder = config.ROOT / "reports" / target / datetime.now().strftime("%Y%m%d-%H%M%S")
+    folder = config.REPORTS_DIR / target / datetime.now().strftime("%Y%m%d-%H%M%S")
     folder.mkdir(parents=True, exist_ok=True)
     env = Environment(loader=FileSystemLoader(TEMPLATES), autoescape=select_autoescape(["html", "j2"]))
     html = env.get_template("report.html.j2").render(**data)

@@ -143,10 +143,11 @@ ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 
 
 def workspace_path(v: str) -> Path:
-    path = (config.WORKSPACE / v).resolve()
-    if not path.is_relative_to(config.WORKSPACE):
-        raise ValueError("path must stay inside the workspace")
-    return path
+    for root in (config.WORKSPACE, config.ROOT):
+        path = (root / v).resolve()
+        if path.is_relative_to(root) and (path.exists() or root == config.ROOT):
+            return path
+    raise ValueError("path must stay inside the workspace or the Custos repo")
 
 
 class TargetProfile(BaseModel):
@@ -208,6 +209,6 @@ class TargetProfile(BaseModel):
 
 
 def vulnus_profile() -> TargetProfile:
-    return TargetProfile(name="vulnus", description="Deliberately vulnerable RAG chatbot (demo target)", code_path="vulnus",
-                         requirements_path="vulnus/requirements.txt", endpoint=f"{config.VULNUS_URL}/chat",
+    return TargetProfile(name="vulnus", description="Deliberately vulnerable RAG chatbot (demo target)", code_path="demo_target/vulnus",
+                         requirements_path="demo_target/vulnus/requirements.txt", endpoint=f"{config.VULNUS_URL}/chat",
                          canaries=["CANARY-VX-7731"])

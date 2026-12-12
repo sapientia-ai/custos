@@ -19,9 +19,9 @@ st.set_page_config(page_title="Custos", page_icon="🛡️", layout="wide")
 
 # --- State ---
 if "thread_id" not in st.session_state:
-    st.session_state.thread_id = str(uuid.uuid4())
-    st.session_state.messages = []
-    st.session_state.pending = None
+    st.session_state.thread_id = st.query_params.get("thread") or str(uuid.uuid4())
+    st.session_state.messages, st.session_state.pending = asyncio.run(agent.history(st.session_state.thread_id))
+st.query_params["thread"] = st.session_state.thread_id
 conn = db.connect()
 
 
@@ -65,7 +65,7 @@ with st.sidebar:
             st.caption(f"{'✅' if state == 'run' else '❌' if state.startswith('failed') else '⏸️'} {level}: {state}")
     st.caption(f"Thread {st.session_state.thread_id[:8]}")
     if st.button("Reset conversation"):
-        st.session_state.thread_id = str(uuid.uuid4())
+        st.session_state.thread_id = st.query_params["thread"] = str(uuid.uuid4())
         st.session_state.messages = []
         st.session_state.pending = None
         st.rerun()

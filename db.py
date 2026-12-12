@@ -1,5 +1,6 @@
 """SQLite persistence for target profiles, findings and reviews, attack results, intake answers, assessments, remediations and the audit log."""
 import json
+import logging
 import sqlite3
 from datetime import datetime
 from pathlib import Path
@@ -22,6 +23,9 @@ CREATE TABLE IF NOT EXISTS audit_log (
 """
 
 
+log = logging.getLogger("custos.db")
+
+
 class DuplicateError(Exception):
     pass
 
@@ -31,10 +35,13 @@ def connect(path: Path | str | None = None) -> sqlite3.Connection:
     path = path or config.DB_PATH
     if str(path) != ":memory:":
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path, check_same_thread=False)
+    conn = sqlite3.connect(path, check_same_thread=False, timeout=config.DB_TIMEOUT)
     conn.executescript(SCHEMA)
     if not conn.execute("SELECT 1 FROM targets").fetchone():
         save_target(conn, vulnus_profile())
+        sample = config.ROOT / "fixtures" / "vulnus_intake.json"
+        if sample.is_file():
+            save_intake(conn, "vulnus", json.loads(sample.read_text(encoding="utf-8")), None)
     return conn
 
 
@@ -45,7 +52,13 @@ def save_target(conn, t: TargetProfile) -> None:
 
 
 def list_targets(conn) -> list[TargetProfile]:
-    return [TargetProfile.model_validate_json(r[0]) for r in conn.execute("SELECT data FROM targets ORDER BY name")]
+    out = []
+    for name, data in conn.execute("SELECT name, data FROM targets ORDER BY name"):
+        try:
+            out.append(TargetProfile.model_validate_json(data))
+        except ValueError as e:
+            log.warning("skipping invalid target profile %s: %s", name, e)
+    return out
 
 
 def get_target(conn, name: str) -> TargetProfile:
