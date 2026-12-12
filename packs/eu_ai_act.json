@@ -1,0 +1,13 @@
+{
+  "name": "EU AI Act (Regulation (EU) 2024/1689)",
+  "version": "2024/1689",
+  "controls": [
+    {"id": "EUAIA-Art5", "framework": "EU AI Act", "title": "Prohibited AI practices", "summary": "Lists AI uses that may not be placed on the EU market, such as manipulative or social-scoring systems.", "risk_tags": ["risk_classification"], "source_url": "https://eur-lex.europa.eu/eli/reg/2024/1689/oj", "verified": "pending"},
+    {"id": "EUAIA-Art6", "framework": "EU AI Act", "title": "Classification rules for high-risk AI systems", "summary": "Sets when an AI system counts as high-risk, including the Annex III use cases.", "risk_tags": ["risk_classification"], "source_url": "https://eur-lex.europa.eu/eli/reg/2024/1689/oj", "verified": "pending"},
+    {"id": "EUAIA-Art9", "framework": "EU AI Act", "title": "Risk management system", "summary": "High-risk systems need a continuous process to identify, assess and reduce risks.", "risk_tags": ["risk_management"], "source_url": "https://eur-lex.europa.eu/eli/reg/2024/1689/oj", "verified": "pending"},
+    {"id": "EUAIA-Art10", "framework": "EU AI Act", "title": "Data and data governance", "summary": "Data used by high-risk systems must be relevant, examined for bias and properly governed.", "risk_tags": ["personal_data", "poisoning"], "source_url": "https://eur-lex.europa.eu/eli/reg/2024/1689/oj", "verified": "pending"},
+    {"id": "EUAIA-Art14", "framework": "EU AI Act", "title": "Human oversight", "summary": "High-risk systems must be designed so people can monitor, understand and override them.", "risk_tags": ["human_oversight", "excessive_agency"], "source_url": "https://eur-lex.europa.eu/eli/reg/2024/1689/oj", "verified": "pending"},
+    {"id": "EUAIA-Art15", "framework": "EU AI Act", "title": "Accuracy, robustness and cybersecurity", "summary": "High-risk systems must resist errors and attacks such as data poisoning and adversarial inputs.", "risk_tags": ["prompt_injection", "poisoning", "supply_chain", "secrets"], "source_url": "https://eur-lex.europa.eu/eli/reg/2024/1689/oj", "verified": "pending"},
+    {"id": "EUAIA-Art50", "framework": "EU AI Act", "title": "Transparency obligations for certain AI systems", "summary": "People must be told when they interact with an AI system or see AI-generated content.", "risk_tags": ["transparency"], "source_url": "https://eur-lex.europa.eu/eli/reg/2024/1689/oj", "verified": "pending"}
+  ]
+}
