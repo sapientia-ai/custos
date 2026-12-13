@@ -28,7 +28,8 @@ Findings are reviewed in the UI: accepted, rejected, needs evidence, remediated 
 
 The Mermaid version and the per-turn flow are in [docs/architecture.md](docs/architecture.md).
 
-- **Graph:** `agent` node → (`approve` node with `interrupt()` for sensitive tools) → `tools` node → back to `agent`. This uses conditional edges, a `SqliteSaver` checkpointer per `thread_id`, and LangSmith tracing when enabled.
+- **Graph:** `agent` node → (`approve` node with `interrupt()` for sensitive tools) → `tools` node → back to `agent`. This uses conditional edges, a `SqliteSaver` checkpointer per `thread_id`, and LangSmith tracing of every run.
+- **LLM:** Ollama, OpenAI or any OpenAI-compatible API, chosen in the Settings tab. It does tool calling for Praetor and writes the advisory judge notes and report summary. If it fails, a rule-based router takes over.
 - **Tools:** 12 MCP tools in `mcp_server.py`, loaded with `langchain-mcp-adapters`.
 - **Storage:** SQLite for targets, findings, reviews, intake, assessments, remediations and the audit log. JSON is used for framework packs and probes, and HTML/CSV/JSON for reports.
 

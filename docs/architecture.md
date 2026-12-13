@@ -14,8 +14,8 @@ flowchart TB
         T --> A
     end
     CP[("checkpoints.db<br/>memory per thread")]
-    LLM["LLM (optional)<br/>OpenAI-compatible / Ollama"]
-    LS["LangSmith (optional)"]
+    LLM["LLM<br/>Ollama / OpenAI / OpenAI-compatible"]
+    LS["LangSmith tracing"]
     MCP["MCP tool server (mcp_server.py, stdio)<br/>12 tools"]
     SP["Specialists<br/>Faber · Portitor · Explorator · Censor<br/>Interpres · Libra · Scriba"]
     TG["Targets<br/>demo_target/vulnus or your agent<br/>localhost unless allow-listed"]
@@ -25,8 +25,8 @@ flowchart TB
 
     UI -->|chat turn / Approve / Reject| A
     Praetor --- CP
-    A -.-> LLM
-    Praetor -.-> LS
+    A --> LLM
+    Praetor --> LS
     T -->|langchain-mcp-adapters| MCP
     MCP --> SP
     SP -->|HTTP probes, Bandit, pip-audit| TG
@@ -45,7 +45,7 @@ flowchart TB
 
 ## What is deterministic and what is not
 
-| Deterministic (code) | LLM (optional, advisory) |
+| Deterministic (code) | LLM (advisory) |
 |---|---|
 | Approval gate, target validation, path and host checks | Choosing the tool and its arguments in LLM mode |
 | Probe verdicts (canary, regex, refusal, tool-call rules) | An extra judge note on probe responses |
