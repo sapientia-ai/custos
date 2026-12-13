@@ -16,6 +16,7 @@ from langgraph.types import Command, interrupt
 
 import config
 import db
+import llm as llms
 
 SYSTEM = (
     "You are Praetor, lead auditor of Custos, an AI governance and red-team assurance tool. "
@@ -169,9 +170,10 @@ def _closest(name: str) -> str:
 WINDOW = {"ollama": (8, 1500)}  # small local context; other providers get (40, 12000)
 
 
-def llm_agent(tools, model=None, provider: str = config.PROVIDER):
-    model = model or config.chat_model(provider)
-    keep, limit = WINDOW.get(provider, (40, 12000))
+def llm_agent(tools, model=None, settings: dict | None = None):
+    settings = settings or llms.resolve()
+    model = model or llms.chat_model(settings)
+    keep, limit = WINDOW.get(settings["provider"], (40, 12000))
     llm = model.bind_tools(tools)
 
     async def agent(state: MessagesState) -> dict:
@@ -185,7 +187,8 @@ def llm_agent(tools, model=None, provider: str = config.PROVIDER):
                     call["args"]["target"] = _closest(call["args"]["target"])
             return {"messages": [out]}
         except Exception as e:
-            db.audit(db.connect(), "praetor", "llm_error", {"error": config.scrub(str(e))[:300]})
+            error = config.scrub(str(e)).replace(settings["api_key"] or "\0", "<key>")
+            db.audit(db.connect(), "praetor", "llm_error", {"error": error[:300]})
             out = (await mock_agent(state))["messages"][0]
             note = f"(LLM unavailable: {type(e).__name__}; I used the rule-based router.) "
             return {"messages": [AIMessage(note + _text(out), tool_calls=out.tool_calls)]}
@@ -210,9 +213,9 @@ def approve(state: MessagesState) -> Command[Literal["tools", "agent"]]:
 
 
 # --- Graph ---
-def build_graph(tools, checkpointer, mock: bool = config.MOCK, model=None, provider: str = config.PROVIDER):
+def build_graph(tools, checkpointer, mock: bool = config.MOCK, model=None, settings: dict | None = None):
     g = StateGraph(MessagesState)
-    g.add_node("agent", mock_agent if mock else llm_agent(tools, model, provider))
+    g.add_node("agent", mock_agent if mock else llm_agent(tools, model, settings))
     g.add_node("approve", approve)
     g.add_node("tools", ToolNode(tools, handle_tool_errors=True))
     g.add_edge(START, "agent")
@@ -221,10 +224,12 @@ def build_graph(tools, checkpointer, mock: bool = config.MOCK, model=None, provi
     return g.compile(checkpointer=checkpointer)
 
 
-async def load_tools(provider: str = config.PROVIDER):
-    """MCP tools; the server process uses the same provider for its LLM judge and report summary."""
+async def load_tools(settings: dict | None = None):
+    """MCP tools in a fresh server process per turn, so it always uses the current LLM settings for its judge and report summary.
+    The key travels in that process's environment only: never on its command line or on disk."""
+    settings = settings or llms.resolve()
     # Tracing stays in this process: LangSmith inside the stdio tool server stalled tool calls after LLM use
-    env = {**os.environ, "LLM_PROVIDER": provider, "CUSTOS_MOCK": "1" if provider == "mock" else "0", "LANGSMITH_TRACING": "false"}
+    env = {**os.environ, **llms.to_env(settings), "LANGSMITH_TRACING": "false"}
     client = MultiServerMCPClient({"custos": {
         "transport": "stdio", "command": sys.executable, "args": [str(config.ROOT / "mcp_server.py")],
         "cwd": str(config.ROOT), "env": env,
@@ -233,17 +238,17 @@ async def load_tools(provider: str = config.PROVIDER):
 
 
 # --- Run ---
-async def _invoke(payload, thread_id: str, tools, mock: bool | None, model=None, provider: str | None = None) -> dict:
-    provider = provider or config.PROVIDER
-    if reason := config.unavailable(provider):
+async def _invoke(payload, thread_id: str, tools, mock: bool | None, model=None, provider: str | dict | None = None) -> dict:
+    s = provider if isinstance(provider, dict) else llms.resolve(provider)
+    if model is None and (reason := llms.problem(s)):
         raise ValueError(reason)
-    mock = provider == "mock" if mock is None else mock
-    tools = tools if tools is not None else await load_tools(provider)
+    mock = s["provider"] == "mock" if mock is None else mock
+    tools = tools if tools is not None else await load_tools(s)
     config.CHECKPOINT_PATH.parent.mkdir(parents=True, exist_ok=True)
     cfg = {"configurable": {"thread_id": thread_id}, "run_name": "praetor",
-           "tags": ["custos", "mock" if mock else "llm", provider], "metadata": {"provider": provider, "model": config.model_label(provider)}}
+           "tags": ["custos", "mock" if mock else "llm", s["provider"]], "metadata": {"provider": s["provider"], "model": s["model"]}}
     async with AsyncSqliteSaver.from_conn_string(str(config.CHECKPOINT_PATH)) as saver:
-        graph = build_graph(tools, saver, mock, model, provider)
+        graph = build_graph(tools, saver, mock, model, s)
         snap = await graph.aget_state(cfg)
         if snap.interrupts and not isinstance(payload, Command):
             await graph.ainvoke(Command(resume={"approved": False}), cfg)
@@ -274,12 +279,13 @@ async def history(thread_id: str) -> tuple[list[dict], dict | None]:
     return out, (snap.interrupts[0].value if snap.interrupts else None)
 
 
-async def run_turn(message: str, thread_id: str, tools=None, mock: bool | None = None, model=None, provider: str | None = None) -> dict:
+async def run_turn(message: str, thread_id: str, tools=None, mock: bool | None = None, model=None, provider: str | dict | None = None) -> dict:
+    """provider: a provider name, or full settings from llm.resolve() (as the Settings tab builds them)."""
     return await _invoke({"messages": [HumanMessage(message)]}, thread_id, tools, mock, model, provider)
 
 
 async def resume_turn(thread_id: str, approved: bool, tools=None, mock: bool | None = None, actor: str | None = None,
-                      model=None, provider: str | None = None) -> dict:
+                      model=None, provider: str | dict | None = None) -> dict:
     db.audit(db.connect(), actor or config.ACTOR, "approval", {"thread": thread_id, "approved": approved})
     return await _invoke(Command(resume={"approved": approved}), thread_id, tools, mock, model, provider)
 

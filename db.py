@@ -10,6 +10,7 @@ from schemas import Assessment, Finding, Remediation, Review, TargetProfile, vul
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS targets (name TEXT PRIMARY KEY, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS findings (id TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS remediations (
     id INTEGER PRIMARY KEY AUTOINCREMENT, finding_id TEXT NOT NULL, action TEXT NOT NULL,
@@ -166,6 +167,19 @@ def list_audit_rows(conn, limit: int = 500) -> list[dict]:
 
 
 # --- Audit ---
+def get_setting(conn, key: str, default=None):
+    row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    return json.loads(row[0]) if row else default
+
+
+def set_setting(conn, key: str, value) -> None:
+    """Non-secret settings only (provider, base URL, model); API keys never go here."""
+    if isinstance(value, dict) and "api_key" in value:
+        raise ValueError("API keys must not be stored in the database")
+    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, json.dumps(value)))
+    conn.commit()
+
+
 def audit(conn, actor: str, event: str, details: dict | None = None) -> None:
     conn.execute(
         "INSERT INTO audit_log (ts, actor, event, details) VALUES (?, ?, ?, ?)",

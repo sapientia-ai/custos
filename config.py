@@ -7,57 +7,22 @@ from dotenv import load_dotenv
 ROOT = Path(__file__).parent
 load_dotenv(ROOT / ".env")
 
-# --- Model provider ---
-PROVIDERS = {"ollama": "Ollama (local)", "openai": "OpenAI GPT-4o", "mock": "Mock (rule-based)"}
+# --- Model provider defaults (the Settings tab and llm.py build on these) ---
 _legacy_ollama = "11434" in os.getenv("OPENAI_BASE_URL", "")  # older .env files pointed OPENAI_BASE_URL at Ollama
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL") or (os.getenv("OPENAI_BASE_URL") if _legacy_ollama else "http://127.0.0.1:11434/v1")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL") or (os.getenv("MODEL_NAME") if _legacy_ollama else None) or "qwen3.5:4b"
 OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o")
 
 
-def openai_key() -> str:
-    key = os.getenv("OPENAI_API_KEY", "")
-    return "" if key in ("", "ollama") else key
-
-
-def unavailable(provider: str) -> str | None:
-    """Why a provider cannot be used, or None if it can."""
-    if provider == "openai" and not openai_key():
-        return "set OPENAI_API_KEY in .env to use OpenAI"
-    return None if provider in PROVIDERS else f"unknown provider {provider}"
-
-
 def _default() -> str:
     if os.getenv("CUSTOS_MOCK") == "1":  # forces mock, e.g. in tests
         return "mock"
-    chosen = os.getenv("LLM_PROVIDER") or ("ollama" if _legacy_ollama else "openai" if openai_key() else "mock")
-    return chosen if not unavailable(chosen) else "mock"
+    has_key = os.getenv("OPENAI_API_KEY", "") not in ("", "ollama")
+    return os.getenv("LLM_PROVIDER") or ("ollama" if _legacy_ollama else "openai" if has_key else "mock")
 
 
 PROVIDER = _default()
 MOCK = PROVIDER == "mock"
-
-
-def model_label(provider: str) -> str:
-    return {"ollama": f"Ollama · {OLLAMA_MODEL}", "openai": f"OpenAI · {OPENAI_MODEL}"}.get(provider, "Mock (rule-based router)")
-
-
-def chat_model(provider: str = PROVIDER, quick: bool = False, **kw):
-    """Chat model for a provider; both speak the OpenAI API (Ollama through its /v1 endpoint).
-    quick: short advisory calls (judge, summary) with a tight timeout and token cap, and no reasoning pass on Ollama."""
-    from langchain_openai import ChatOpenAI
-    if quick:
-        kw = {"timeout": 30, "max_retries": 0, "max_tokens": 200, **kw}
-        if provider == "ollama":
-            kw["reasoning_effort"] = "none"
-    if provider == "ollama":
-        return ChatOpenAI(model=OLLAMA_MODEL, base_url=OLLAMA_BASE_URL, api_key="ollama", **{"timeout": 180, "max_retries": 1, **kw})
-    if provider == "openai":
-        return ChatOpenAI(model=OPENAI_MODEL, api_key=openai_key(), **{"timeout": 60, "max_retries": 1, **kw})
-    raise ValueError("mock mode has no chat model")
-
-
-MODEL_NAME = model_label(PROVIDER)
 
 
 def scrub(text: str) -> str:

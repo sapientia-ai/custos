@@ -14,6 +14,7 @@ import agent
 import config
 import db
 import explorator
+import llm
 import mcp_server
 from schemas import TargetProfile
 
@@ -101,6 +102,9 @@ class FakeModel:
 
     def bind_tools(self, tools):
         return self
+
+    def invoke(self, messages):
+        return asyncio.run(self.ainvoke(messages))
 
     async def ainvoke(self, messages):
         if self.error:
@@ -192,22 +196,65 @@ def test_llm_misspelt_target_is_corrected():
     assert out["steps"][0]["args"]["target"] == "vulnus"
 
 
-# --- Model provider selection ---
-def test_openai_needs_a_real_key(monkeypatch):
+# --- LLM settings ---
+def test_key_precedence_session_then_keyring_then_env(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-from-env-0000")
+    monkeypatch.setattr(llm, "_keyring", lambda: None)
+    assert llm.resolve("openai")["api_key"] == "sk-from-env-0000"
+    store = type("KR", (), {"get_password": staticmethod(lambda svc, p: "sk-from-keyring-1111")})
+    monkeypatch.setattr(llm, "_keyring", lambda: store)
+    assert llm.resolve("openai")["api_key"] == "sk-from-keyring-1111"
+    assert llm.resolve("openai", session_key="sk-from-session-2222")["api_key"] == "sk-from-session-2222"
+
+
+def test_missing_key_or_bad_url_blocks_provider(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "")
-    assert config.unavailable("openai") and config.unavailable("ollama") is None and config.unavailable("mock") is None
-    monkeypatch.setenv("OPENAI_API_KEY", "ollama")
-    assert config.unavailable("openai")
-    with pytest.raises(ValueError, match="OPENAI_API_KEY"):
+    monkeypatch.setattr(llm, "_keyring", lambda: None)
+    assert "API key" in llm.problem(llm.resolve("openai")) and llm.problem(llm.resolve("mock")) is None
+    with pytest.raises(ValueError, match="API key"):
         asyncio.run(agent.run_turn("hello", "p1", tools=TOOLS, provider="openai"))
+    for url in ("http://api.example.com/v1", "ftp://x", "", "not a url"):
+        with pytest.raises(ValueError, match="https"):
+            llm.check_url(url)
+    assert llm.check_url("https://api.groq.com/openai/v1/") == "https://api.groq.com/openai/v1"
+    assert llm.check_url("http://127.0.0.1:1234/v1")
 
 
-def test_provider_picks_model_and_mock_needs_none(monkeypatch):
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-real")
-    assert config.chat_model("ollama").model_name == config.OLLAMA_MODEL
-    assert config.chat_model("openai").model_name == config.OPENAI_MODEL
-    out = asyncio.run(agent.run_turn("show vulnus findings", "p2", tools=TOOLS, provider="mock"))
-    assert out["steps"][0]["tool"] == "lookup_findings"
+def test_settings_build_the_right_model():
+    s = llm.resolve("compatible", {"base_url": "https://api.groq.com/openai/v1", "model": "llama-3.3-70b", "temperature": 0.2}, "gsk-test-key-1234")
+    m = llm.chat_model(s)
+    assert (m.model_name, str(m.openai_api_base), m.temperature) == ("llama-3.3-70b", "https://api.groq.com/openai/v1", 0.2)
+    assert llm.chat_model(llm.resolve("ollama"), quick=True).reasoning_effort == "none"
+    assert llm.label(s) == "OpenAI-compatible · llama-3.3-70b" and "api_key" not in llm.public(s)
+
+
+def test_tool_server_gets_settings_through_its_environment(monkeypatch):
+    s = llm.resolve("openai", {"model": "gpt-4o"}, "sk-session-key-9999")
+    env = llm.to_env(s)
+    assert env["LLM_API_KEY"] == "sk-session-key-9999" and env["CUSTOS_MOCK"] == "0"
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    assert llm.from_env() == s
+    assert "LLM_API_KEY" not in llm.to_env(llm.resolve("mock"))
+
+
+def test_session_key_never_reaches_db_or_checkpoints(monkeypatch):
+    key = "sk-session-secret-7777"
+    db.set_setting(db.connect(), "llm:openai", llm.public(llm.resolve("openai", {"model": "gpt-4o"}, key)))
+    with pytest.raises(ValueError):
+        db.set_setting(db.connect(), "llm:openai", {"api_key": key})
+    model = FakeModel(error=RuntimeError(f"Incorrect API key provided: {key}"))
+    asyncio.run(agent.run_turn("show vulnus findings", "k1", tools=TOOLS, model=model, mock=False,
+                               provider=llm.resolve("openai", {"model": "gpt-4o"}, key)))
+    for path in (config.DB_PATH, config.CHECKPOINT_PATH):
+        assert key.encode() not in path.read_bytes()
+
+
+def test_connection_check_reports_tool_support():
+    reply = AIMessage("", tool_calls=[{"name": "ping", "args": {"text": "hi"}, "id": "t1"}])
+    assert llm.test_connection({}, model=FakeModel(reply=[AIMessage("OK"), reply])) | {"secs": 0} == {"ok": True, "tools": True, "secs": 0}
+    bad = llm.test_connection({"api_key": "sk-leaky-key-5555"}, model=FakeModel(error=RuntimeError("bad key sk-leaky-key-5555")))
+    assert not bad["ok"] and "sk-leaky-key-5555" not in bad["error"]
 
 
 def test_switching_provider_keeps_the_thread():

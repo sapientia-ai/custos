@@ -8,6 +8,7 @@ import pandas as pd
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 import config
+import llm as llms
 import db
 import explorator
 import libra
@@ -39,10 +40,11 @@ def summary(target: str, rows: list[dict], levels: dict) -> dict:
     if config.MOCK:
         return {"text": text, "source": "Rule-based summary (mock mode)"}
     try:
-        llm = config.chat_model(quick=True, temperature=0)
+        s = llms.from_env()
+        llm = llms.chat_model(s, quick=True, temperature=0)
         out = llm.invoke("Write a 4-sentence executive summary of this AI assurance result for a manager. Do not claim compliance. "
                          f"Facts: {text}").content.strip()
-        return {"text": out, "source": f"AI-generated summary (advisory, {config.MODEL_NAME}); facts: " + text}
+        return {"text": out, "source": f"AI-generated summary (advisory, {llms.label(s)}); facts: " + text}
     except Exception as e:
         return {"text": text, "source": f"Rule-based summary (LLM unavailable: {config.scrub(str(e))[:200]})"}
 

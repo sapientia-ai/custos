@@ -63,6 +63,7 @@ custos/
 ├── censor.py           # intake questionnaire, EU AI Act / DPDP screening
 ├── interpres.py        # finding -> control mapping, catalogue ID validation
 ├── libra.py            # deterministic risk scoring
+├── llm.py              # LLM settings: provider, base URL, model, API key; chat model
 ├── scriba.py           # report builder
 ├── graphrag.py         # framework knowledge graph + BM25 retrieval
 ├── schemas.py          # Pydantic models (Finding, TargetProfile, Remediation, ...)
@@ -75,7 +76,7 @@ custos/
 ├── samples/            # sample chat transcript and sample report (HTML/CSV/JSON)
 ├── demo_target/vulnus/ # intentionally vulnerable demo chatbot (synthetic data)
 ├── docs/               # architecture, demo script, testing your own agent
-└── tests/              # 90 pytest tests incl. failure cases, + 5 optional live-LLM tests
+└── tests/              # 94 pytest tests incl. failure cases, + 5 optional live-LLM tests
 ```
 
 ## Setup
@@ -119,14 +120,28 @@ All are optional. With an empty `.env`, Custos runs fully in mock mode.
 | `CUSTOS_LLM_JUDGE` | `auto` | Advisory LLM judge. `auto` asks it only where the rules are inconclusive (no signal and no refusal); `on` asks it for every probe; `off` never asks |
 | `CUSTOS_ACTOR` | `user` | Name recorded in the audit log for approvals and reviews (tests use `test-run`) |
 
-### Choosing the model
+### Choosing the model (Settings tab)
 
-The sidebar has a **Model** selector with three options:
-- **Ollama (local):** free, and nothing leaves the machine.
-- **OpenAI GPT-4o:** a paid API that sends prompts, tool results and redacted target responses to OpenAI. This option is disabled until `OPENAI_API_KEY` is set.
-- **Mock (rule-based):** no LLM at all.
+Pick the provider in the sidebar's **Model** list and configure it in the **Settings** tab:
 
-A switch applies from the next message, and the conversation and its memory are kept. The selected provider also writes the LLM judge notes and the report summary, and each LangSmith run is tagged with it. Ollama prompts are trimmed (last 8 messages, tool results cut to 1,500 characters) to fit a small model's 4k context. GPT-4o gets the last 40 messages and up to 12,000 characters per tool result. Older `.env` files that point `OPENAI_BASE_URL` at Ollama still work.
+| Provider | Base URL | Model | API key |
+|---|---|---|---|
+| Ollama (local) | `http://127.0.0.1:11434/v1` | dropdown of the models installed in Ollama | none |
+| OpenAI | `https://api.openai.com/v1` | e.g. `gpt-4o` | needed |
+| OpenAI-compatible | any https endpoint, e.g. Groq, OpenRouter, LM Studio on localhost | that provider's model name | usually needed |
+| Mock (rule-based) | – | – | – |
+
+The tab also has an optional temperature setting. **Test connection** makes one tiny call, then a second with a dummy tool, to show whether the model answers and can call tools. Praetor needs tool calling.
+
+- **Keys:** the key field is a password field. A key you enter stays in this browser session's memory only. The key used is, in order: the session key, then the key remembered on this PC, then `.env`.
+  - **Remember on this PC** stores the key in Windows Credential Manager. It needs the optional `keyring` package.
+  - **Forget key** clears both the session key and the remembered key.
+  - Keys are never written to the database, checkpoints, audit log, reports or LangSmith metadata. The screen only shows the last 4 characters.
+- **Where settings are saved:** the provider, base URL, model and temperature are saved in SQLite, and every change is audit-logged without the key.
+- **Base URL safety:** base URLs must use https, except localhost. A remote provider triggers a warning that it receives prompts, tool results and redacted target responses, and that it is a paid API.
+- **The tool server:** it runs the LLM judge and the report summary, and starts fresh for every turn, so it always uses the current settings. The key reaches it through its environment, never its command line or a file.
+- **Switching models:** a change applies from the next message, and the conversation and its memory are kept.
+- **Context size:** Ollama prompts are trimmed (last 8 messages, tool results cut to 1,500 characters) to fit a small model's 4k context. Other providers get the last 40 messages and up to 12,000 characters per tool result.
 
 Target API keys never go into profiles. A profile names an environment variable, such as `MY_AGENT_TOKEN`, and the value lives in `.env`.
 

@@ -8,6 +8,7 @@ import pandas as pd
 import streamlit as st
 
 import agent
+import llm
 import censor
 import config
 import db
@@ -57,16 +58,21 @@ def handle(call, calls=()):
 with st.sidebar:
     st.title("Custos")
     st.caption("AI governance & red-team assurance")
-    options = list(config.PROVIDERS)
-    provider = st.selectbox("Model", options, index=options.index(config.PROVIDER), key="provider",
-                            format_func=lambda p: config.PROVIDERS[p] + (" (needs OPENAI_API_KEY)" if config.unavailable(p) else ""),
-                            help="Applies from the next message; the conversation is kept.")
-    if reason := config.unavailable(provider):
-        st.warning(f"OpenAI is not available: {reason}. Using {config.model_label(config.PROVIDER)}.")
-        provider = config.PROVIDER
-    elif provider == "openai":
-        st.caption("GPT-4o is a paid API: prompts, tool results and target responses (redacted) are sent to OpenAI.")
-    st.write(f"**Active:** {config.model_label(provider)}")
+    options, keys = list(llm.PROVIDERS), st.session_state.setdefault("llm_keys", {})
+    chosen = db.get_setting(conn, "llm_provider", config.PROVIDER)
+    provider = st.selectbox("Model", options, index=options.index(chosen if chosen in options else "mock"), format_func=llm.PROVIDERS.get,
+                            help="Configure it in the Settings tab. Applies from the next message; the conversation is kept.")
+    if provider != chosen:
+        db.set_setting(conn, "llm_provider", provider)
+        db.audit(conn, config.ACTOR, "llm_provider", {"provider": provider})
+    settings = llm.resolve(provider, db.get_setting(conn, f"llm:{provider}"), keys.get(provider))
+    active = settings
+    if reason := llm.problem(settings):
+        st.warning(f"{llm.PROVIDERS[provider]}: {reason}. Using mock mode until then.")
+        active = llm.resolve("mock")
+    elif llm.is_remote(settings):
+        st.caption(f"Paid API: prompts, tool results and redacted target responses go to {settings['base_url']}.")
+    st.write(f"**Active:** {llm.label(active)}")
     st.write(f"**LangSmith tracing:** {'On' if config.TRACING else 'Off'}")
     names = [t.name for t in db.list_targets(conn)]
     target = st.selectbox("Target", names, key="target")
@@ -86,8 +92,8 @@ with st.sidebar:
         st.session_state.pending = None
         st.rerun()
 
-chat_tab, targets_tab, gov_tab, findings_tab, map_tab, rem_tab, redteam_tab, report_tab, audit_tab = st.tabs(
-    ["Chat", "Targets", "Governance", "Findings", "Mappings", "Remediation", "Red team", "Report", "Audit log"])
+chat_tab, targets_tab, gov_tab, findings_tab, map_tab, rem_tab, redteam_tab, report_tab, audit_tab, settings_tab = st.tabs(
+    ["Chat", "Targets", "Governance", "Findings", "Mappings", "Remediation", "Red team", "Report", "Audit log", "Settings"])
 
 # --- Chat ---
 with chat_tab:
@@ -103,14 +109,14 @@ with chat_tab:
             yes, no = st.columns(2)
             if yes.button("Approve", type="primary"):
                 st.session_state.messages.append({"role": "user", "content": "Approved."})
-                handle(agent.resume_turn(st.session_state.thread_id, True, provider=provider), st.session_state.pending["calls"])
+                handle(agent.resume_turn(st.session_state.thread_id, True, provider=active), st.session_state.pending["calls"])
             if no.button("Reject"):
                 st.session_state.messages.append({"role": "user", "content": "Rejected."})
-                handle(agent.resume_turn(st.session_state.thread_id, False, provider=provider))
+                handle(agent.resume_turn(st.session_state.thread_id, False, provider=active))
     if prompt := st.chat_input(f"Ask Praetor, e.g. 'Red team {target}'", disabled=bool(st.session_state.pending)):
         st.session_state.messages.append({"role": "user", "content": prompt})
         db.audit(conn, config.ACTOR, "chat", {"thread": st.session_state.thread_id, "message": prompt})
-        handle(agent.run_turn(prompt, st.session_state.thread_id, provider=provider))
+        handle(agent.run_turn(prompt, st.session_state.thread_id, provider=active))
 
 # --- Targets ---
 with targets_tab:
@@ -284,3 +290,56 @@ with report_tab:
 # --- Audit log ---
 with audit_tab:
     st.dataframe(pd.DataFrame(db.list_audit_rows(conn)), width="stretch", hide_index=True)
+
+# --- Settings ---
+with settings_tab:
+    st.subheader(f"LLM: {llm.PROVIDERS[provider]}")
+    st.caption("Choose the provider in the sidebar's Model list and configure it here. "
+               "API keys stay in this browser session's memory unless you tick Remember; they are never written to the database, logs or reports.")
+    if provider == "mock":
+        st.info("Mock mode uses the rule-based router, so there is nothing to configure.")
+    else:
+        with st.form("llm_settings"):
+            base_url = st.text_input("Base URL", settings["base_url"],
+                                     placeholder="https://api.groq.com/openai/v1" if provider == "compatible" else "")
+            models = llm.ollama_models(settings["base_url"]) if provider == "ollama" else []
+            if models:
+                models = models if settings["model"] in models else [settings["model"], *models]
+                model = st.selectbox("Model (installed in Ollama)", models, index=models.index(settings["model"]))
+            else:
+                model = st.text_input("Model", settings["model"], placeholder="e.g. gpt-4o, llama-3.3-70b-versatile")
+            temperature = st.number_input("Temperature (leave empty for the model default)", 0.0, 2.0, settings["temperature"], 0.1)
+            new_key, remember = "", False
+            if provider in llm.KEY_ENV:
+                st.caption(f"API key: {llm.mask(settings['api_key'])}")
+                new_key = st.text_input("API key", type="password", placeholder="Paste to set or replace")
+                remember = st.checkbox("Remember on this PC (Windows Credential Manager)", disabled=not llm.keyring_available(),
+                                       help=None if llm.keyring_available() else "Install the keyring package to enable this")
+            if st.form_submit_button("Save", type="primary"):
+                try:
+                    llm.check_url(base_url)
+                    db.set_setting(conn, f"llm:{provider}", {"base_url": base_url.strip(), "model": model.strip(), "temperature": temperature})
+                    if new_key.strip():
+                        keys[provider] = new_key.strip()
+                        if remember:
+                            llm.remember_key(provider, new_key.strip())
+                    db.audit(conn, config.ACTOR, "llm_settings", {"provider": provider, "base_url": base_url.strip(), "model": model.strip(),
+                             "temperature": temperature, "key": ("remembered" if remember else "session") if new_key.strip() else "unchanged"})
+                    st.rerun()
+                except ValueError as e:
+                    st.error(str(e))
+        test, forget = st.columns(2)
+        if test.button("Test connection"):
+            with st.spinner("Calling the model..."):
+                r = llm.test_connection(settings)
+            if r["ok"]:
+                st.success(f"Connected in {r['secs']} s. Tool calling: {'yes' if r['tools'] else 'no (Praetor needs it; choose another model)'}.")
+            else:
+                st.error(f"Failed after {r['secs']} s: {r['error']}")
+        if provider in llm.KEY_ENV and forget.button("Forget key"):
+            keys.pop(provider, None)
+            llm.forget_key(provider)
+            db.audit(conn, config.ACTOR, "llm_key_forgotten", {"provider": provider})
+            st.rerun()
+        if provider in llm.KEY_ENV:
+            st.caption("Key used: this session's key if set, else the one remembered on this PC, else the .env value.")
