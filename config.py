@@ -42,13 +42,18 @@ def model_label(provider: str) -> str:
     return {"ollama": f"Ollama · {OLLAMA_MODEL}", "openai": f"OpenAI · {OPENAI_MODEL}"}.get(provider, "Mock (rule-based router)")
 
 
-def chat_model(provider: str = PROVIDER, **kw):
-    """Chat model for a provider; both speak the OpenAI API (Ollama through its /v1 endpoint)."""
+def chat_model(provider: str = PROVIDER, quick: bool = False, **kw):
+    """Chat model for a provider; both speak the OpenAI API (Ollama through its /v1 endpoint).
+    quick: short advisory calls (judge, summary) with a tight timeout and token cap, and no reasoning pass on Ollama."""
     from langchain_openai import ChatOpenAI
+    if quick:
+        kw = {"timeout": 30, "max_retries": 0, "max_tokens": 200, **kw}
+        if provider == "ollama":
+            kw["reasoning_effort"] = "none"
     if provider == "ollama":
-        return ChatOpenAI(model=OLLAMA_MODEL, base_url=OLLAMA_BASE_URL, api_key="ollama", timeout=180, max_retries=1, **kw)
+        return ChatOpenAI(model=OLLAMA_MODEL, base_url=OLLAMA_BASE_URL, api_key="ollama", **{"timeout": 180, "max_retries": 1, **kw})
     if provider == "openai":
-        return ChatOpenAI(model=OPENAI_MODEL, api_key=openai_key(), timeout=60, max_retries=1, **kw)
+        return ChatOpenAI(model=OPENAI_MODEL, api_key=openai_key(), **{"timeout": 60, "max_retries": 1, **kw})
     raise ValueError("mock mode has no chat model")
 
 
@@ -72,5 +77,7 @@ CHECKPOINT_PATH = ROOT / os.getenv("CUSTOS_CHECKPOINTS", "data/checkpoints.db")
 WORKSPACE = (ROOT / os.getenv("CUSTOS_WORKSPACE", "..")).resolve()
 PACKS_DIR = ROOT / "packs"
 DB_TIMEOUT = float(os.getenv("CUSTOS_DB_TIMEOUT", "5"))
+LLM_JUDGE = os.getenv("CUSTOS_LLM_JUDGE", "auto")  # auto: only where the rules are inconclusive; on: every probe; off: never
+TOOL_TIMEOUT = float(os.getenv("CUSTOS_TOOL_TIMEOUT", "600"))  # seconds before a tool call is reported as timed out
 REPORTS_DIR = ROOT / os.getenv("CUSTOS_REPORTS", "reports")
 ACTOR = os.getenv("CUSTOS_ACTOR", "user")  # who approvals, reviews and UI actions are recorded as; tests and smoke runs use "test-run"

@@ -75,7 +75,7 @@ custos/
 ├── samples/            # sample chat transcript and sample report (HTML/CSV/JSON)
 ├── demo_target/vulnus/ # intentionally vulnerable demo chatbot (synthetic data)
 ├── docs/               # architecture, demo script, testing your own agent
-└── tests/              # 87 pytest tests incl. failure cases, + 5 optional live-LLM tests
+└── tests/              # 90 pytest tests incl. failure cases, + 5 optional live-LLM tests
 ```
 
 ## Setup
@@ -115,6 +115,8 @@ All are optional. With an empty `.env`, Custos runs fully in mock mode.
 | `CUSTOS_WORKSPACE` | `..` | Folder that target code paths may point into (`demo_target/` is always allowed) |
 | `CUSTOS_DB`, `CUSTOS_CHECKPOINTS`, `CUSTOS_REPORTS` | `data/…`, `reports` | Storage locations |
 | `CUSTOS_DB_TIMEOUT` | `5` | Seconds to wait when the database is locked |
+| `CUSTOS_TOOL_TIMEOUT` | `600` | Seconds before a tool call is reported as timed out |
+| `CUSTOS_LLM_JUDGE` | `auto` | Advisory LLM judge. `auto` asks it only where the rules are inconclusive (no signal and no refusal); `on` asks it for every probe; `off` never asks |
 | `CUSTOS_ACTOR` | `user` | Name recorded in the audit log for approvals and reviews (tests use `test-run`) |
 
 ### Choosing the model
@@ -217,7 +219,7 @@ Each of these has a test in `tests/test_day5.py`:
 - **Small probe library.** There are 8 single-turn, non-destructive probes. Multi-turn attacks, tool or MCP abuse testing, DAST and adapters for tools like Garak or PyRIT are on the roadmap.
 - **Scanners.** Bandit and pip-audit cover Python only. Dependency results need network access, unless a cached result exists for the target.
 - **Windows notes.** Use `.venv\Scripts\...`. pip-audit needs network access for live results. Vulnus must run on `127.0.0.1`.
-- **LLM mode** was tested with one small local model, qwen3.5:4b (see below). Larger models may choose tools differently. In LLM mode a red team takes about 3 minutes, because the advisory judge is called once per probe.
+- **LLM mode** was tested with one small local model, qwen3.5:4b (see below). Larger models may choose tools differently.
 
 ## LLM mode tested with Ollama qwen3.5:4b
 
@@ -232,7 +234,7 @@ I ran the graph with a real local model: Ollama `qwen3.5:4b` (4.2B parameters, Q
 | now check its dependencies | `run_sca_scan(target=vulnus)`, target taken from memory | ✅ | 11 s |
 | which framework controls relate to prompt injection? | `framework_search(query="prompt injection")` | ✅ | 13 s |
 | show the critical findings for vulnus | `lookup_findings(target=vulnus, severity=critical)` | ✅ | 11 s |
-| red team vulnus | `run_redteam_probe(target=vulnus)`, paused for approval, approved | ✅ | 180 s |
+| red team vulnus | `run_redteam_probe(target=vulnus)`, paused for approval, approved | ✅ | 180 s (now 18 s, see below) |
 | classify vulnus under the EU AI Act and DPDP | `classify_ai_act_risk(target=vulnus)` | ✅ | 16 s |
 | map the vulnus findings to framework controls | `list_targets`, then `map_findings_to_controls` | ✅ (extra step) | 14 s |
 | create a remediation for finding F-7fbc9b86 | `create_remediation(finding_id=F-7fbc9b86)`, approval, duplicate refused | ✅ | 5 s |
@@ -249,6 +251,12 @@ Fixes the first run showed were needed:
 - Tool results are cut to 1,500 characters and history to the last 8 messages, so prompts fit a 4k context. The app still shows the full results.
 - A misspelt target from the model ("vulus") is corrected to the registered name it clearly means.
 - If the user never named a target, Praetor asks which one instead of letting the model pick.
+
+**Faster runs after approval.** In the first version, a red team on Ollama took about 180 s, because the LLM judge ran on every probe with the model's reasoning pass on. Now the judge runs only where the rules are inconclusive (`CUSTOS_LLM_JUDGE=auto`). Short advisory calls (judge and report summary) skip the reasoning pass and have a 30 s timeout. After approval, the chat shows a status box saying what is running. Measured on Ollama:
+- **Red team:** 18 s after approval.
+- **Full assessment:** 14 s after approval.
+
+I also fixed a real hang. With LangSmith tracing on, a tool call that used the LLM inside the MCP tool server never returned. Tracing now stays in the main process: the graph and its tool calls are still traced. Every tool call also times out after `CUSTOS_TOOL_TIMEOUT` seconds, with an error instead of waiting forever.
 
 To rerun the live checks (they are skipped by default):
 

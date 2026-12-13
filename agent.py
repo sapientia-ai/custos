@@ -1,5 +1,6 @@
 """Praetor: LangGraph supervisor agent that calls Custos MCP tools, pauses for human approval on risky tools, with SQLite-checkpointed memory and a mock mode."""
 import json
+from datetime import timedelta
 import os
 import re
 import sys
@@ -222,10 +223,12 @@ def build_graph(tools, checkpointer, mock: bool = config.MOCK, model=None, provi
 
 async def load_tools(provider: str = config.PROVIDER):
     """MCP tools; the server process uses the same provider for its LLM judge and report summary."""
-    env = {**os.environ, "LLM_PROVIDER": provider, "CUSTOS_MOCK": "1" if provider == "mock" else "0"}
+    # Tracing stays in this process: LangSmith inside the stdio tool server stalled tool calls after LLM use
+    env = {**os.environ, "LLM_PROVIDER": provider, "CUSTOS_MOCK": "1" if provider == "mock" else "0", "LANGSMITH_TRACING": "false"}
     client = MultiServerMCPClient({"custos": {
         "transport": "stdio", "command": sys.executable, "args": [str(config.ROOT / "mcp_server.py")],
-        "cwd": str(config.ROOT), "env": env}})
+        "cwd": str(config.ROOT), "env": env,
+        "session_kwargs": {"read_timeout_seconds": timedelta(seconds=config.TOOL_TIMEOUT)}}})
     return await client.get_tools()
 
 

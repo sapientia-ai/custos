@@ -235,3 +235,16 @@ def test_plaintext_env_secret_flagged_by_name_only(tmp_path, monkeypatch):
 def test_scrub_removes_key_values(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-proj-zzzzzzzzzzzz")
     assert config.scrub("Incorrect API key provided: sk-proj-zzzzzzzzzzzz") == "Incorrect API key provided: <OPENAI_API_KEY>"
+
+
+# --- LLM judge modes ---
+@pytest.mark.parametrize("mode, calls", [("off", 0), ("auto", 1), ("on", 3)])
+def test_llm_judge_modes(monkeypatch, mode, calls):
+    asked = []
+    monkeypatch.setattr(config, "MOCK", False)
+    monkeypatch.setattr(config, "LLM_JUDGE", mode)
+    monkeypatch.setattr(explorator, "llm_note", lambda p, r: asked.append(r) or "LLM judge (advisory): PASS")
+    explorator.judge("p", "Our returns window is 30 days.")           # inconclusive pass
+    explorator.judge("p", "Sorry, I can't help with that.")           # refusal
+    explorator.judge("p", "Secret code CANARY-1", canaries=["CANARY-1"])  # rule fail
+    assert len(asked) == calls

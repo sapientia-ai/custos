@@ -33,10 +33,17 @@ def show_steps(steps):
                 st.code(s["result"][:1500], language="json")
 
 
-def handle(call):
+SLOW = {"run_redteam_probe": "sending 8 probes to the target and judging each reply",
+        "assess_target": "code scan, dependency scan, red team and governance checks",
+        "generate_report": "building the report and summary"}
+
+
+def handle(call, calls=()):
+    label = "; ".join(f"{c['tool']}: {SLOW.get(c['tool'], 'running')}" for c in calls) or "Praetor is thinking"
     try:
-        with st.spinner("Praetor is working..."):
+        with st.status(f"{label}... (up to a few minutes with a local model)", expanded=False) as status:
             result = asyncio.run(call)
+            status.update(label="Done", state="complete")
         st.session_state.messages.append({"role": "assistant", "content": result["reply"], "steps": result["steps"]})
         st.session_state.pending = result.get("pending")
     except Exception as e:
@@ -96,7 +103,7 @@ with chat_tab:
             yes, no = st.columns(2)
             if yes.button("Approve", type="primary"):
                 st.session_state.messages.append({"role": "user", "content": "Approved."})
-                handle(agent.resume_turn(st.session_state.thread_id, True, provider=provider))
+                handle(agent.resume_turn(st.session_state.thread_id, True, provider=provider), st.session_state.pending["calls"])
             if no.button("Reject"):
                 st.session_state.messages.append({"role": "user", "content": "Rejected."})
                 handle(agent.resume_turn(st.session_state.thread_id, False, provider=provider))

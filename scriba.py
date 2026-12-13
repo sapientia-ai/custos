@@ -39,7 +39,7 @@ def summary(target: str, rows: list[dict], levels: dict) -> dict:
     if config.MOCK:
         return {"text": text, "source": "Rule-based summary (mock mode)"}
     try:
-        llm = config.chat_model(temperature=0)
+        llm = config.chat_model(quick=True, temperature=0)
         out = llm.invoke("Write a 4-sentence executive summary of this AI assurance result for a manager. Do not claim compliance. "
                          f"Facts: {text}").content.strip()
         return {"text": out, "source": f"AI-generated summary (advisory, {config.MODEL_NAME}); facts: " + text}

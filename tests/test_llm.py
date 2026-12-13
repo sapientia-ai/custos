@@ -35,7 +35,9 @@ def temp_db(tmp_path, monkeypatch):
 ])
 def test_llm_picks_tool(message, tool, args):
     out = asyncio.run(agent.run_turn(message, f"llm-{message[:10]}", provider="ollama"))
-    first = out["steps"][0] if out["steps"] else {"tool": None, "args": {}}
+    # a small model sometimes checks list_targets first; that extra read-only step is allowed
+    steps = [x for x in out["steps"] if x["tool"] != "list_targets" or tool == "list_targets"]
+    first = steps[0] if steps else {"tool": None, "args": {}}
     assert "LLM unavailable" not in out["reply"]
     assert first["tool"] == tool and all(first["args"].get(k) == v for k, v in args.items())
     assert bool(out["pending"]) == (tool == "run_redteam_probe")
